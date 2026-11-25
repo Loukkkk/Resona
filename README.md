@@ -1,7 +1,7 @@
 <div align="center">
   &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<img src="src/icon.ico" width="128" alt="Resona Logo">
   <h1>🎵 Resona</h1>
-  <p><b>A modern Windows local music player designed for seamless library management, music downloading, auto-tagging, lyrics & cover fetching, connecting with a friend to listen to the same track in sync, AI playlist prompts, an equalizer, EN/FR support & more.</b></p>
+  <p><b>A modern Windows local music player designed for seamless library management, music downloading, auto-tagging, lyrics & cover fetching, syncing with a friend to listen to the same track, AI playlist prompts, an equalizer, EN/FR support & more.</b></p>
   </div>
 
 ![Aperçu des thèmes de Resona](images/Visuel-App-Themes.png)
@@ -20,9 +20,9 @@
 * 🎤 **Synchronized Lyrics:** Automatically fetches and caches synchronized lyrics via [LRCLib](https://lrclib.net), complete with a built-in translation option.
 * 📖 **Artist Biographies:** Automatically fetches and displays artist biographies and information online.
 * 🎛️ **Audio Processing:** Built-in 10-band graphic equalizer with presets to fine-tune your audio experience, and seamless crossfading between tracks.
-* 📝 **Playlist Management:** Full support for M3U and M3U8 import/export.
+* 📝 **Playlist Management:** Full support for M3U and M3U8 import/export, and smart playlists built from dynamic rules (genre, year, date added, play count, favorites, BPM, mood...) that update automatically.
 * 🎮 **Discord Rich Presence:** Automatically showcase the track you are currently listening to on your Discord profile.
-* 🤖 **AI DJ:** Provides prompts to AI models to generate smart playlists, suggest tracks, and offer deep insights into your music collection.
+* 🤖 **AI:** Provides prompts to AI models to generate playlists (suggest tracks), and offer deep insights into your music collection.
 * 🎧 **Bit-perfect Playback:** Uses NAudio (with an option to activate WASAPI Exclusive mode to bypass the Windows mixer for pure, unaltered sound).
 * 🌍 **Language:** Available in English and French. The interface auto-adapts to your OS language.
 
@@ -39,11 +39,14 @@ Here is a big list of features and ideas I'd like to add to Resona. It is simply
 
 <br>
 
+- [x] Stream your music to a friend (a full synchronized listening system with music sent in both directions, the ability to send a notification to a friend who has Resona open, etc.)
+- [x] Make a promo video for the app
+- [x] Improvements to Automatic Autotag Correction and a new option to choose between quality and speed
 - [x] Make the direct setup install from the app not require choosing an install location (it just downloads with a progress indicator and installs right away)
 - [x] Improve the color transitions between tracks in the normal view, and in all display modes improve the transition between tracks for the text and other elements (a smooth animation, not a flicker)
+- [x] New option to display all covers for each track (choose between performance and real covers). Previously, optimization automatically ensured that tracks within the same album shared a single cover
 - [x] Allow pure white in the color picker (as a gradient)
 - [x] Add an option so the app's theme grain isn't static
-- [x] Stream your music to a friend (a full synchronized listening system with music sent in both directions, the ability to send a notification to a friend who has Resona open, etc.)
 - [x] Fix the occasional audio crackling, especially when changing tracks (potentially fixed, but requires extensive testing to verify)
 - [x] Add a selection menu when long-pressing the repeat button
 - [x] Make the equalizer in the large central cover mode more faithful in how it represents the sound being played
@@ -53,7 +56,6 @@ Here is a big list of features and ideas I'd like to add to Resona. It is simply
 - [x] Fix tracks with lower sample rates playing silently due to equalizer filters exceeding the Nyquist frequency
 - [x] Fixed an issue where Resona would not track the Windows device when it changed while the party option was enabled.
 - [x] Small Improvements / Fix
-- [x] Make a promo video for the app
 
 </details>
 

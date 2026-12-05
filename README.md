@@ -4,7 +4,14 @@
   <p><b>A modern Windows local music player designed for seamless library management, music downloading, auto-tagging, lyrics & cover fetching, syncing with a friend to listen to the same track, AI playlist prompts, an equalizer, EN/FR support & more.</b></p>
   </div>
 
-![Aperçu des thèmes de Resona](images/Visuel-App-Themes.png)
+<!-- Scroll horizontally: video first (click the thumbnail to watch on YouTube), then the screenshots. -->
+<table>
+  <tr>
+    <td><a href="https://youtu.be/EfKV11PBrSs"><img src="https://img.youtube.com/vi/EfKV11PBrSs/maxresdefault.jpg" width="800" alt="Watch the Resona promo video on YouTube"></a></td>
+    <td><img src="images/Visuel-App-Themes.png" width="800" alt="Resona themes preview"></td>
+    <td><img src="images/Visuel-App-Themes-2.png" width="800" alt="Resona themes preview 2"></td>
+  </tr>
+</table>
 
 ---
 

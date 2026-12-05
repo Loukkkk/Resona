@@ -1,0 +1,12 @@
+name = "resona-presence"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+# Le plan gratuit n'accepte que les Durable Objects adosses a SQLite.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Hub"]

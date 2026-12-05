@@ -125,6 +125,7 @@ public sealed partial class MainWindow
         "genres" => NavGenres,
         "folders" => NavFolders,
         "statistics" => NavStatistics,
+        "listen" => NavListen,
         _ => NavDownload,
     };
 
@@ -139,6 +140,7 @@ public sealed partial class MainWindow
         "folders" => 6,
         "statistics" => 7,
         "download" => 8,
+        "listen" => 9,
         _ => 0
     };
 
@@ -153,10 +155,25 @@ public sealed partial class MainWindow
         return 40.0;
     }
 
+    private bool _listenNavTextHooked;
+
+    // Libelle court : le volet ne fait que 160 px de large, "Ecoute a deux" / "Listen together" etaient coupes.
+    private static string ListenNavLabel() => Strings.Current.IsFr ? "À deux" : "Together";
+
+    /// <summary>Libelle de la categorie "Ecoute a deux" : suit la langue de l'application.</summary>
+    private void EnsureListenNavText()
+    {
+        NavListen.Content = ListenNavLabel();
+        if (_listenNavTextHooked) return;
+        _listenNavTextHooked = true;
+        Strings.Current.PropertyChanged += (s, e) => DispatcherQueue.TryEnqueue(() => NavListen.Content = ListenNavLabel());
+    }
+
     public void RefreshNavCategories() => ApplyNavCategories(RootNav.IsLoaded);
 
     private void ApplyNavCategories(bool animate)
     {
+        EnsureListenNavText();
         AppSettings cur = App.Settings.Current;
         var desired = new List<NavigationViewItem>();
         var hidden = new List<NavigationViewItem>();

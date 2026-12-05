@@ -278,7 +278,7 @@ public sealed partial class LibraryPage : Page
 
 	private void UpdateRmsBars()
 	{
-		if (App.AudioEngine.State != NAudio.Wave.PlaybackState.Playing && _smoothedRms < 0.01f) { _smoothedRms = 0f; return; }
+		if (!Helpers.PlaybackActivity.IsPlaying && _smoothedRms < 0.01f) { _smoothedRms = 0f; return; }
 		
         var track = _currentFilteredList.FirstOrDefault(t => t.IsPlaying);
         _activeIndicatorGrid = null;
@@ -296,10 +296,10 @@ public sealed partial class LibraryPage : Page
 
 		if (_activeIndicatorGrid == null) return;
 
-		if (App.AudioEngine.State != NAudio.Wave.PlaybackState.Playing && _smoothedRms < 0.01f) { _smoothedRms = 0; return; }
+		if (!Helpers.PlaybackActivity.IsPlaying && _smoothedRms < 0.01f) { _smoothedRms = 0; return; }
 		if (!(_activeIndicatorGrid == null))
 		{
-			float currentRmsLevel = App.AudioEngine.State == NAudio.Wave.PlaybackState.Playing ? App.AudioEngine.CurrentRmsLevel : 0f;
+			float currentRmsLevel = Helpers.PlaybackActivity.IsPlaying ? Helpers.PlaybackActivity.RmsLevel : 0f;
 			_smoothedRms = _smoothedRms * 0.85f + currentRmsLevel * 0.15f;
 			float num = Math.Min(1f, _smoothedRms * 8f);
 			double num2 = (double)DateTime.UtcNow.Ticks / 10000.0;
@@ -442,7 +442,7 @@ public sealed partial class LibraryPage : Page
 		{
 			return;
 		}
-		bool flag = isPlaying && App.AudioEngine.State != NAudio.Wave.PlaybackState.Paused;
+		bool flag = isPlaying && !Helpers.PlaybackActivity.IsPaused;
 		if (isHovered)
 		{
 			border.Visibility = Visibility.Visible;

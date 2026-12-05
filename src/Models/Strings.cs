@@ -42,6 +42,11 @@ public class Strings : INotifyPropertyChanged
     public string CS_EqualizerPresetsTitle => IsFr ? "Presets d'\u00e9galiseur" : "Equalizer presets";
     public string CS_OpenFullEqualizer => IsFr ? "Ouvrir l'\u00e9galiseur complet" : "Open full equalizer";
 
+    // Parametres > Traitement audio : crossfeed
+    public string SettingsPage_Header_Crossfeed => IsFr ? "Crossfeed (écoute au casque)" : "Crossfeed (headphone listening)";
+    public string SettingsPage_Text_CrossfeedDesc => IsFr ? "Mélange légèrement les canaux gauche et droit, comme avec deux enceintes : moins fatigant au casque. À laisser désactivé sur des enceintes." : "Slightly blends the left and right channels, as with two speakers: less tiring on headphones. Leave it off when using speakers.";
+    public string SettingsPage_Text_CrossfeedAmount => IsFr ? "Intensité" : "Intensity";
+
     // Parametres > Traitement audio : audio ducking
     public string SettingsPage_Header_Ducking => IsFr ? "Baisser la musique quand une application fait du son (ducking)" : "Lower the music when an app plays sound (ducking)";
     public string SettingsPage_Text_DuckingDesc => IsFr ? "Baisse automatiquement le volume de Resona d\u00e8s que l'application choisie \u00e9met du son (Discord, jeu, visio...), puis le remonte quand elle se tait." : "Automatically lowers Resona's volume as soon as the chosen app plays sound (Discord, game, video call...), then brings it back when it goes quiet.";
@@ -269,7 +274,6 @@ public static Strings Current => _current ??= new Strings();
     
     public string CS_ClearCacheNormalization => IsFr ? "Normalisation" : "Normalization";
     public string CS_ClearCacheVisuallyModified => IsFr ? "Tags modifiés visuellement" : "Visually modified tags";
-    public string CS_ClearCacheScannedSounds => IsFr ? "Sons scannés (bibliothèque)" : "Scanned sounds (library)";
     public string CS_ClearCacheAppSettings => IsFr ? "Paramètres de l'application" : "App settings";
     public string CS_ClearCacheAll => IsFr ? "Tout effacer (supprime le cache complet)" : "Clear all (deletes entire cache folder)";
 
@@ -406,6 +410,8 @@ public string CS_DeleteTracksTitle => IsFr ? "Supprimer ces sons ?" : "Delete th
     public string SettingsPage_Text_AddGradientColor => IsFr ? "Ajouter une couleur" : "Add a color";
     public string SettingsPage_Content_RemoveGradientColor => IsFr ? "Supprimer cette couleur" : "Remove this color";
     public string SettingsPage_Header_Grain => IsFr ? "Grain d'arrière-plan" : "Background grain";
+    public string SettingsPage_Header_GrainAnimated => IsFr ? "Grain anim\u00e9" : "Animated grain";
+    public string SettingsPage_Text_GrainAnimatedDesc => IsFr ? "Le grain bouge en permanence, comme une pellicule, au lieu de rester fixe." : "The grain keeps shifting, like film, instead of staying still.";
     public string SettingsPage_Text_GrainDesc => IsFr ? "Ajoute une texture granuleuse sur le fond de l'application (couleur unie, personnalisée, Halloween, Noël)." : "Adds a grainy texture to the app background (solid color, custom, Halloween, Christmas).";
 
     // Noms des couleurs de la palette (infobulles). ThemePresets.All garde les noms francais comme identifiants ; on traduit a l'affichage.
@@ -437,7 +443,7 @@ public string CS_DeleteTracksTitle => IsFr ? "Supprimer ces sons ?" : "Delete th
     public string SettingsPage_Content_Importeruneplaylistm => IsFr ? "Importer une playlist (.m3u)" : "Import a playlist (.m3u)";
     public string SettingsPage_Content_M4AAAC => IsFr ? "M4A (AAC)" : "M4A (AAC)";
     public string SettingsPage_Content_MP3compatibleunivers => IsFr ? "MP3 (compatible universellement)" : "MP3 (universally compatible)";
-    public string SettingsPage_Content_Meilleurequalitsourc => IsFr ? "Meilleure qualité source (WAV)" : "Best source quality (WAV)";
+    public string SettingsPage_Content_Meilleurequalitsourc => IsFr ? "Meilleure qualité source" : "Best source quality";
     public string SettingsPage_Content_MicaAltplussombre => IsFr ? "Mica Alt (plus sombre)" : "Mica Alt (darker)";
     public string SettingsPage_Content_Micarecommand => IsFr ? "Mica (recommandé)" : "Mica (recommended)";
     public string SettingsPage_Content_Opusrecommandmeilleu => IsFr ? "Opus (recommandé)" : "Opus (recommended)";
@@ -456,6 +462,10 @@ public string CS_DeleteTracksTitle => IsFr ? "Supprimer ces sons ?" : "Delete th
     public string SettingsPage_Header_Modeaudioexclusifqua => IsFr ? "Mode audio exclusif" : "Exclusive audio mode";
     public string SettingsPage_Header_Normalisationduvolum => IsFr ? "Normalisation du volume" : "Volume normalization";
     public string SettingsPage_Header_WeightedShuffle => IsFr ? "Lecture aléatoire pondérée" : "Weighted shuffle";
+    public string SettingsPage_Header_AutoTagQuality => IsFr ? "Autotag : recherche de haute qualité" : "Autotag: high-quality search";
+    public string SettingsPage_Header_ShowAllCovers => IsFr ? "Afficher toutes les covers" : "Show all covers";
+    public string SettingsPage_Text_ShowAllCoversDesc => IsFr ? "Par défaut, les sons d'un même album partagent une seule cover : c'est le plus léger en mémoire et en espace disque. Activée, chaque son affiche sa vraie cover. L'analyse des nouveaux sons est aussi un peu plus longue, et l'activation ou la désactivation relit les covers de toute la bibliothèque, ce qui peut prendre un moment." : "By default, tracks from the same album share a single cover: this is the lightest option for memory and disk space. When on, each track shows its own real cover. Scanning new tracks is also slightly slower, and toggling this re-reads the covers of your whole library, which can take a moment.";
+    public string SettingsPage_Text_AutoTagQualityDesc => IsFr ? "Activé : vérifie l'album d'origine et l'année de sortie via MusicBrainz pour des métadonnées plus justes, mais c'est plus lent. Désactivé : résultat nettement plus rapide, mais l'album ou l'année peuvent être moins précis (ex. une compilation au lieu de l'album studio)." : "On: checks the original album and release year via MusicBrainz for more accurate metadata, but it is slower. Off: much faster, but the album or year may be less accurate (e.g. a compilation instead of the studio album).";
     public string SettingsPage_Text_WeightedShuffleDesc => IsFr ? "Évite de rejouer trop souvent les mêmes morceaux dans la bibliothèque en favorisant les titres moins écoutés ou oubliés." : "Avoids replaying the same tracks too often in the library by favoring less played or forgotten songs.";
     public string SettingsPage_Header_Rduiredanslabarredes => IsFr ? "Réduire dans la barre des tâches" : "Minimize to taskbar";
     public string SettingsPage_Header_Rechercheautomatique => IsFr ? "Recherche automatique de pochettes" : "Automatic cover search";
@@ -488,7 +498,7 @@ public string CS_DeleteTracksTitle => IsFr ? "Supprimer ces sons ?" : "Delete th
     public string SettingsPage_Text_AudioReactiveThemeDesc => IsFr ? "Fait réagir dynamiquement les couleurs et nuances du thème sélectionné au rythme de la musique." : "Dynamically modulates the selected theme's colors and shades to the rhythm of the music.";
     public string SettingsPage_Header_NowPlayingEqualizer => IsFr ? "Animation égaliseur sur la grosse cover" : "Equalizer animation on the large cover";
     public string SettingsPage_Text_NowPlayingEqualizerDesc => IsFr ? "Affiche une animation d'égaliseur (barres animées au rythme de la musique) en bas de la grosse cover centrale du lecteur." : "Shows an equalizer animation (bars moving to the rhythm of the music) at the bottom of the large central cover in the player view.";
-    public string SettingsPage_Text_Meilleurequalitsourc => IsFr ? "Meilleure qualité source (WAV)" : "Best source quality (WAV)";
+    public string SettingsPage_Text_Meilleurequalitsourc => IsFr ? "Meilleure qualité source" : "Best source quality";
     public string SettingsPage_Text_NcessiteRduireenbarr => IsFr ? "Nécessite d'activer les options 'Réduire dans la barre des tâches' et 'Démarrer avec Windows'." : "Requires enabling the 'Minimize to taskbar' and 'Start with Windows' options.";
     public string SettingsPage_Text_Playlists => IsFr ? "Playlists" : "Playlists";
     public string SettingsPage_Text_SiActivunboutonParol => IsFr ? "Si Activé, un bouton \"Paroles\" apparaît." : "If Enabled, a \"Lyrics\" button appears.";

@@ -187,6 +187,14 @@
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE896;" />
                     </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="NavListen" Content="À deux" Tag="listen">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE7F6;" />
+                    </NavigationViewItem.Icon>
+                    <NavigationViewItem.InfoBadge>
+                        <InfoBadge x:Name="ListenBadge" Visibility="Collapsed" Value="0" />
+                    </NavigationViewItem.InfoBadge>
                 </NavigationViewItem><NavigationViewItem x:Name="DummyEndItem" Opacity="0" Height="0" Margin="0" Padding="0" MinHeight="0" IsHitTestVisible="False" /></NavigationView.MenuItems>
 
             <Grid>
@@ -265,6 +273,8 @@
                                Stretch="UniformToFill"
                                HorizontalAlignment="Center"
                                VerticalAlignment="Center" />
+                        <!-- Calque de transition : la nouvelle pochette y apparait en fondu par-dessus l'ancienne (MainWindow.TrackTransition.cs) -->
+                        <Border x:Name="NowPlayingCoverGhost" CornerRadius="8" IsHitTestVisible="False" Visibility="Collapsed" />
                     </Grid>
                 </Border>
                 <StackPanel x:Name="NowPlayingTextContainer" VerticalAlignment="Center" MaxWidth="228" RightTapped="NowPlayingInfo_RightTapped">
@@ -428,6 +438,8 @@
         <!-- Decorations Noel : memes principes que Halloween (remplies par code, MainWindow.Christmas.cs) -->
         <Grid x:Name="ChristmasLayer" Grid.Row="0" Grid.RowSpan="2" IsHitTestVisible="False" Visibility="Collapsed" Canvas.ZIndex="500" />
         <Grid x:Name="ChristmasIntroLayer" Grid.Row="0" Grid.RowSpan="2" IsHitTestVisible="False" Visibility="Collapsed" Canvas.ZIndex="900" />
+
+        <Grid x:Name="TogetherReactionLayer" Grid.Row="0" Grid.RowSpan="3" IsHitTestVisible="False" HorizontalAlignment="Center" VerticalAlignment="Bottom" Width="420" Height="260" Margin="0,0,0,100" Canvas.ZIndex="1003" />
 
         <Grid x:Name="UpNextOverlay" Grid.Row="0" Grid.RowSpan="2" Background="Transparent" Visibility="Collapsed" Canvas.ZIndex="1001" PointerPressed="UpNextOverlay_PointerPressed" />
         
@@ -599,7 +611,7 @@
 
                 <!-- Controls -->
                 <Grid Grid.Row="3" Margin="0,0,0,16" HorizontalAlignment="Stretch">
-                    <Button HorizontalAlignment="Left" VerticalAlignment="Center" Margin="-8,0,0,0" Click="RepeatButton_Click" Background="Transparent" BorderThickness="0" Width="44" Height="44" Padding="0" CornerRadius="22" Canvas.ZIndex="5">
+                    <Button x:Name="MiniRepeatButton" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="-8,0,0,0" Click="RepeatButton_Click" Background="Transparent" BorderThickness="0" Width="44" Height="44" Padding="0" CornerRadius="22" Canvas.ZIndex="5">
                         <Grid Width="24" Height="24">
                             <FontIcon x:Name="MiniRepeatIcon" Glyph="&#xE8EE;" FontSize="18" Foreground="White" Opacity="1" HorizontalAlignment="Center" VerticalAlignment="Center" />
                             <TextBlock x:Name="MiniRepeatOneBadge" Text="1" FontSize="9" FontWeight="Bold" Foreground="White"

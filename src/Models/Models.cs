@@ -323,11 +323,14 @@ public class AppSettings
 
     // Integration a Windows : entrees "Ouvrir avec Resona" dans le menu de l'Explorateur (dossiers et sons)
     public bool ExplorerContextMenuEnabled { get; set; } = true;
-    public double NormalizationMaxGain   { get; set; } = 12.0;
     public bool LyricsEnabled          { get; set; } = true;
     public bool TranslateLyricsEnabled { get; set; } = false;
     public bool AutoFetchMissingCovers { get; set; } = false;
     public bool AutoTagWriteToFile     { get; set; } = false;
+    // Autotag : true = meilleure qualite (verifie l'album d'origine et la 1re annee via MusicBrainz, plus lent) ; false = rapide, sans ces verifications.
+    public bool AutoTagHighQuality     { get; set; } = true;
+    // Afficher toutes les covers : true = chaque son garde SA pochette integree (dedupliquee par contenu) ; false = une seule cover par album (defaut).
+    public bool ShowAllCovers          { get; set; } = false;
     public bool ExclusiveAudioMode     { get; set; } = false;
     // Ignorer les silences au debut et a la fin des sons (desactive par defaut ; absent des anciens settings.json -> false)
     public bool SkipSilenceEnabled     { get; set; } = false;
@@ -365,6 +368,7 @@ public class AppSettings
     // Grain d'arriere-plan (texture de bruit au-dessus du fond, sous l'interface) : valeurs par defaut = desactive.
     public bool             GrainEnabled               { get; set; } = false;
     public int              GrainAmount                { get; set; } = 35;   // 5..100
+    public bool             GrainAnimated              { get; set; } = false;   // grain qui bouge (pellicule) au lieu de rester fixe
     public bool             PlayerGradientOverflowEnabled { get; set; } = true;
     // Gradient à l'intérieur du lecteur (si désactivé, le gradient qui dépasse est aussi désactivé)
     public bool             PlayerGradientEnabled         { get; set; } = true;
@@ -381,6 +385,7 @@ public class AppSettings
     public bool ShowStatisticsCategory { get; set; } = true;
     public bool ShowQueueCategory      { get; set; } = true;
     public bool ShowDownloadCategory   { get; set; } = true;
+    public bool ShowListenCategory     { get; set; } = true;
     // Paramètres d'affichage des pages
     public string LibrarySort { get; set; } = "artist_asc";
     public string AlbumsSort { get; set; } = "name_asc";
@@ -437,6 +442,8 @@ public class AppSettings
     public int CrossfadeDurationSeconds { get; set; } = 3;
     public bool EqualizerEnabled { get; set; } = false;
     public double[] EqualizerBands { get; set; } = new double[10] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    public bool CrossfeedEnabled { get; set; } = false;   // ecoute au casque : melange leger des canaux gauche/droite
+    public int CrossfeedAmount { get; set; } = 50;        // intensite 0..100 %
 }
 
 // ------------------------------------------------------------
@@ -510,7 +517,11 @@ public static class CustomTheme
         {
             if (!IsValidHex(hex)) continue;
             var (h, sat, v) = ToHsv(hex);
-            result.Add(FromHsv(h, sat, Math.Min(v, MaxBackgroundValue)));
+            // Plafond de luminosite = MaxBackgroundValue (texte clair lisible), SAUF pour les couleurs tres pales : plus la saturation tombe sous
+            // MinPickerSaturation (bas du selecteur de degrade), plus le plafond monte, jusqu'a 100 % pour le blanc pur (saturation 0).
+            // Au-dela de MinPickerSaturation le resultat est identique a avant. Le fond blanc bascule ensuite tout seul en theme clair.
+            double maxV = MaxBackgroundValue + (1.0 - MaxBackgroundValue) * Math.Clamp(1.0 - sat / MinPickerSaturation, 0.0, 1.0);
+            result.Add(FromHsv(h, sat, Math.Min(v, maxV)));
             if (result.Count == MaxGradientColors) break;
         }
         return result.Count >= MinGradientColors ? result : new List<string>();

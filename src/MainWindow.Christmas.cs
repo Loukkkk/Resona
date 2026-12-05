@@ -758,8 +758,8 @@ public sealed partial class MainWindow
     }
 
     // ------------------------------------------------------------------
-    //  Animation d'activation (~3 s) : flash rouge/vert, congere qui monte, rafale de neige,
-    //  traineau qui traverse, etincelles, puis "Joyeux Noel" qui apparait et s'efface.
+    //  Animation d'activation (~4,5 s) : flash rouge/vert, congere qui monte, rafale de neige,
+    //  traineau qui traverse, etincelles et titre "Joyeux Noel" anime lettre par lettre.
     // ------------------------------------------------------------------
 
     private void StopChristmasIntro()
@@ -871,32 +871,9 @@ public sealed partial class MainWindow
             KeyAnim(sb, sp, "Opacity", (0.0, 0.0), (b, 0.0), (b + 0.35, 1.0), (b + 0.9, 0.0));
         }
 
-        // 6) "Joyeux Noel" : apparait (1.3 s -> 1.9 s), reste, puis s'efface (2.5 s -> 3.0 s)
+        // 6) Titre "Joyeux Noel" anime (voir MainWindow.ThemeIntroTitle.cs)
         string message = Resona.Models.Strings.Current.IsFr ? "Joyeux No\u00ebl" : "Merry Christmas";
-        var title = new Grid
-        {
-            Opacity = 0,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            RenderTransformOrigin = new Point(0.5, 0.5)
-        };
-        var titleScale = new CompositeTransform { ScaleX = 0.7, ScaleY = 0.7 };
-        title.RenderTransform = titleScale;
-        title.Children.Add(new TextBlock
-        {
-            Text = message, FontSize = 64, FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-            CharacterSpacing = 120, Foreground = new SolidColorBrush(green),
-            Margin = new Thickness(4, 4, 0, 0), Opacity = 0.85
-        });
-        title.Children.Add(new TextBlock
-        {
-            Text = message, FontSize = 64, FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-            CharacterSpacing = 120, Foreground = new SolidColorBrush(ParseHexColor("#FF5A66"))
-        });
-        layer.Children.Add(title);
-        KeyAnim(sb, title, "Opacity", (0.0, 0.0), (1.3, 0.0), (1.9, 1.0), (2.5, 1.0), (3.0, 0.0));
-        KeyAnim(sb, titleScale, "ScaleX", (0.0, 0.7), (1.3, 0.7), (1.9, 1.0), (3.0, 1.06));
-        KeyAnim(sb, titleScale, "ScaleY", (0.0, 0.7), (1.3, 0.7), (1.9, 1.0), (3.0, 1.06));
+        AddThemeIntroTitle(layer, sb, message, christmas: true, w);
 
         sb.Completed += (s, e) =>
         {

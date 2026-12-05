@@ -409,7 +409,8 @@ public sealed partial class AlbumsPage : Page
 
 
 
-        base.Loaded += delegate { if (AICleanupBtn != null) AICleanupBtn.Visibility = App.Settings.Current.AIEnabled ? Visibility.Visible : Visibility.Collapsed; };
+        base.Loaded += delegate { ApplyAiVisibility(); };
+        AIHelper.EnabledChanged += ApplyAiVisibility;   // page unique gardee en memoire : le reglage change dans Parametres sans que Loaded ne se redeclenche
 
 
 

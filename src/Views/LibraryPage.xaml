@@ -5,6 +5,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:models="using:Resona.Models"
+    xmlns:helpers="using:Resona.Helpers"
     xmlns:converters="using:Resona.Converters">
 
     <Page.Resources>
@@ -143,16 +144,16 @@
                     <Grid x:Name="ItemRootGrid"
                           PointerEntered="TrackRow_PointerEntered" PointerExited="TrackRow_PointerExited" PointerPressed="TrackRow_PointerPressed">
                         <Border x:Name="PlayingBg" Background="{ThemeResource ControlFillColorSecondaryBrush}" CornerRadius="8" 
-                                Opacity="{x:Bind OpacityPlayingBg, Mode=OneWay}" />
+                                Opacity="0" helpers:PlayingFade.Kind="Background" helpers:PlayingFade.Track="{x:Bind}" />
                         <Border x:Name="SelectionBg" Background="{StaticResource AppAccentBrush}" CornerRadius="8" Opacity="0" />
-                        <Border x:Name="HoverBg"
+                        <Border x:Name="HoverBg" helpers:HoverFade.Kind="Background"
                                 Background="{ThemeResource ControlFillColorSecondaryBrush}"
                                 CornerRadius="8"
                                 Opacity="0" />
                         <Rectangle x:Name="AccentBar" Width="4" RadiusX="2" RadiusY="2" Fill="{StaticResource AppAccentBrush}" 
                                    HorizontalAlignment="Left" VerticalAlignment="Stretch" Margin="0,14,0,14" 
-                                   Opacity="{x:Bind OpacityPlaying, Mode=OneWay}" />
-                        <Rectangle x:Name="HoverAccentBar" Width="4" RadiusX="2" RadiusY="2" Fill="{StaticResource AppAccentBrush}" 
+                                   Opacity="0" helpers:PlayingFade.Kind="Bar" helpers:PlayingFade.Track="{x:Bind}" />
+                        <Rectangle x:Name="HoverAccentBar" helpers:HoverFade.Kind="Bar" Width="4" RadiusX="2" RadiusY="2" Fill="{StaticResource AppAccentBrush}" 
                                    HorizontalAlignment="Left" VerticalAlignment="Stretch" Margin="0,14,0,14" 
                                    Opacity="0" />
                         <Grid Padding="12,4,16,4" ColumnSpacing="12">
@@ -178,7 +179,7 @@
                                 <FontIcon Glyph="&#xE73E;" FontSize="18" Foreground="White" />
                             </Border>
 
-                            <Border x:Name="NowPlayingIndicator" Background="#BB000000" Opacity="{x:Bind OpacityPlaying, Mode=OneWay}" UseLayoutRounding="False">
+                            <Border x:Name="NowPlayingIndicator" Background="#BB000000" Opacity="0" helpers:PlayingFade.Kind="Cover" helpers:PlayingFade.Track="{x:Bind}" UseLayoutRounding="False">
                                 <StackPanel Orientation="Horizontal" Spacing="2"
                                             HorizontalAlignment="Center" VerticalAlignment="Center">
                                     <Border x:Name="Bar1" Width="3" Height="14" CornerRadius="1.5"
@@ -202,7 +203,7 @@
                                 </StackPanel>
                             </Border>
 
-                            <Border x:Name="PlayOverlay" Background="#99000000" Visibility="Collapsed" UseLayoutRounding="False"
+                            <Border x:Name="PlayOverlay" helpers:HoverFade.Kind="Overlay" Background="#99000000" Visibility="Collapsed" UseLayoutRounding="False"
                                     Tapped="PlayOverlay_Tapped">
                                 <FontIcon x:Name="OverlayIcon" Glyph="&#xE768;" Foreground="White" FontSize="16"
                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -222,7 +223,7 @@
 
                         <HyperlinkButton Content="{x:Bind Album, Mode=OneWay}" Click="Album_Click" Tag="{x:Bind Album, Mode=OneWay}" Grid.Column="2" VerticalAlignment="Center" Opacity="0.8"
                                      Foreground="{ThemeResource TextFillColorPrimaryBrush}" Padding="0" MinWidth="0" MinHeight="0" />
-                        <Button x:Name="FavoriteHeartBtn" Grid.Column="3" VerticalAlignment="Center" HorizontalAlignment="Right"
+                        <Button x:Name="FavoriteHeartBtn" helpers:HoverFade.Kind="Heart" Grid.Column="3" VerticalAlignment="Center" HorizontalAlignment="Right"
                                 Background="Transparent" BorderThickness="0" Width="28" Height="28" Padding="0" Margin="0"
                                 Opacity="{x:Bind IsFavorite, Mode=OneWay, Converter={StaticResource BoolToOpacityConverter}}"
                                 Tag="{x:Bind}" Click="FavoriteHeartBtn_Click">

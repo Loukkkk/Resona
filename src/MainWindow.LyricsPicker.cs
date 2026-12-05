@@ -99,9 +99,10 @@ public sealed partial class MainWindow
     private async System.Threading.Tasks.Task ShowLyricsPickerAsync()
     {
         if (_lyricsPickerOpen) return;
-        if (_currentIndex < 0 || _currentIndex >= _library.Count) return;
+        Track? pickerTarget = LyricsPickerTarget();
+        if (pickerTarget == null) return;
 
-        Track track = _library[_currentIndex];
+        Track track = pickerTarget;
         bool fr = Strings.Current.IsFr;
         _lyricsPickerOpen = true;
         try
@@ -109,7 +110,7 @@ public sealed partial class MainWindow
             string artist = SanitizeUnknown(track.Artist);
             string title = SanitizeUnknown(track.Title);
             string defaultQuery = string.IsNullOrWhiteSpace(artist) ? title : $"{artist} {title}";
-            bool hasOverride = LyricsOverrideService.TryGet(track.FilePath, out _);
+            bool hasOverride = LyricsOverrideService.TryGet(LyricsKey(track), out _);
 
             var queryBox = new TextBox
             {
@@ -231,18 +232,34 @@ public sealed partial class MainWindow
     }
 
     private bool IsCurrentTrack(Track track)
-        => _currentIndex >= 0 && _currentIndex < _library.Count && ReferenceEquals(_library[_currentIndex], track);
+        => ReferenceEquals(LyricsPickerTarget(), track);
+
+    /// <summary>
+    /// Le son dont on choisit les paroles : celui de la bibliotheque en cours de lecture ; en session, aussi un son de l'ami
+    /// (il n'est pas dans la bibliotheque : _currentIndex vaut -1, et le bouton ne faisait rien).
+    /// </summary>
+    private Track? LyricsPickerTarget()
+    {
+        if (_currentIndex >= 0 && _currentIndex < _library.Count) return _library[_currentIndex];
+        return _togetherActive ? _nowPlayingTrack : null;
+    }
+
+    /// <summary>Cle de memorisation du choix : le chemin du fichier ; un son de l'ami n'a pas de fichier ici, son identifiant de session (meme ami + meme fichier = meme identifiant) sert de cle.</summary>
+    private static string LyricsKey(Track t) => string.IsNullOrEmpty(t.FilePath) ? t.Id : t.FilePath;
+
+    /// <summary>Seuls les sons de ma bibliotheque (fichier local) sont mis a jour dans le cache.</summary>
+    private static bool CanCacheLyrics(Track t) => !t.IsExternal && !string.IsNullOrEmpty(t.FilePath);
 
     private void ApplyPickedLyrics(Track track, LyricsCandidate c)
     {
         string text = c.Text;
         if (string.IsNullOrWhiteSpace(text)) return;
 
-        LyricsOverrideService.Set(track.FilePath, text, c.IsSynced, $"{c.Artist} - {c.Title}");
+        LyricsOverrideService.Set(LyricsKey(track), text, c.IsSynced, $"{c.Artist} - {c.Title}");
 
         track.Lyrics = text;
         track.LyricsSynced = c.IsSynced;
-        if (!track.IsExternal) { _ = App.Cache.UpdateTrackAsync(track); }
+        if (CanCacheLyrics(track)) { _ = App.Cache.UpdateTrackAsync(track); }
 
         if (IsCurrentTrack(track))
         {
@@ -254,11 +271,11 @@ public sealed partial class MainWindow
 
     private void ResetPickedLyrics(Track track)
     {
-        LyricsOverrideService.Remove(track.FilePath);
+        LyricsOverrideService.Remove(LyricsKey(track));
 
         track.Lyrics = null;
         track.LyricsSynced = false;
-        if (!track.IsExternal) { _ = App.Cache.UpdateTrackAsync(track); }
+        if (CanCacheLyrics(track)) { _ = App.Cache.UpdateTrackAsync(track); }
 
         if (IsCurrentTrack(track))
         {

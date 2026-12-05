@@ -1,0 +1,302 @@
+<Page
+    NavigationCacheMode="Required"
+    Background="Transparent"
+    x:Class="Resona.Views.ListenPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:models="using:Resona.Models"
+    xmlns:views="using:Resona.Views">
+
+    <Page.Resources>
+        <!-- En-tetes des champs et textes des cases a cocher : suivent la couleur de texte du theme (sinon restent blancs en theme blanc). -->
+        <StaticResource x:Key="TextControlHeaderForeground" ResourceKey="TextFillColorPrimaryBrush" />
+        <StaticResource x:Key="CheckBoxForegroundUnchecked" ResourceKey="TextFillColorPrimaryBrush" />
+        <StaticResource x:Key="CheckBoxForegroundUncheckedPointerOver" ResourceKey="TextFillColorPrimaryBrush" />
+        <StaticResource x:Key="CheckBoxForegroundUncheckedPressed" ResourceKey="TextFillColorPrimaryBrush" />
+        <StaticResource x:Key="CheckBoxForegroundChecked" ResourceKey="TextFillColorPrimaryBrush" />
+        <StaticResource x:Key="CheckBoxForegroundCheckedPointerOver" ResourceKey="TextFillColorPrimaryBrush" />
+        <StaticResource x:Key="CheckBoxForegroundCheckedPressed" ResourceKey="TextFillColorPrimaryBrush" />
+        <StaticResource x:Key="CheckBoxForegroundIndeterminate" ResourceKey="TextFillColorPrimaryBrush" />
+        <StaticResource x:Key="CheckBoxForegroundIndeterminatePointerOver" ResourceKey="TextFillColorPrimaryBrush" />
+        <StaticResource x:Key="CheckBoxForegroundIndeterminatePressed" ResourceKey="TextFillColorPrimaryBrush" />
+
+        <!-- Curseurs : brosses propres a la page (elles masquent celles de l'app). Leurs couleurs sont copiees de l'app,
+             sauf en theme blanc uni ou elles sont inversees (noir a gauche, blanc a droite) : voir ApplySliderTheme. -->
+        <SolidColorBrush x:Key="SliderTrackValueFill" Color="#FF7C5CFF" />
+        <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="#FF7C5CFF" />
+        <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="#FF7C5CFF" />
+        <SolidColorBrush x:Key="SliderTrackFill" Color="#8CFFFFFF" />
+        <SolidColorBrush x:Key="SliderTrackFillPointerOver" Color="#8CFFFFFF" />
+        <SolidColorBrush x:Key="SliderTrackFillPressed" Color="#8CFFFFFF" />
+
+        <!-- Boutons : gabarit simple. Le survol / la pression changent la couleur IMMEDIATEMENT (pas de transition de brosse,
+             qui faisait flasher les boutons en theme blanc uni). Texte et contour pris sur les couleurs mutees par le theme. -->
+        <Style x:Key="ListenBtn" TargetType="Button">
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
+            <Setter Property="Background" Value="{ThemeResource ButtonBackground}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource ControlStrongStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="14,5,14,8" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="FontFamily" Value="{ThemeResource ContentControlThemeFontFamily}" />
+            <Setter Property="FontSize" Value="{ThemeResource ControlContentThemeFontSize}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="RootBorder"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{TemplateBinding CornerRadius}">
+                            <Grid>
+                            <!-- Survol / pression : voile de la couleur du texte (toujours contraste avec le fond, sur tous les themes, sans transition de brosse donc sans flash blanc). -->
+                            <Border x:Name="HoverOverlay" Background="{TemplateBinding Foreground}" Opacity="0" IsHitTestVisible="False"
+                                    CornerRadius="{TemplateBinding CornerRadius}" />
+                            <ContentPresenter x:Name="ContentPresenter"
+                                              Content="{TemplateBinding Content}"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                                              Padding="{TemplateBinding Padding}"
+                                              Foreground="{TemplateBinding Foreground}"
+                                              FontFamily="{TemplateBinding FontFamily}"
+                                              FontSize="{TemplateBinding FontSize}"
+                                              FontWeight="{TemplateBinding FontWeight}"
+                                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+                            </Grid>
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <VisualState.Setters>
+                                            <Setter Target="HoverOverlay.Opacity" Value="0.12" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <VisualState.Setters>
+                                            <Setter Target="HoverOverlay.Opacity" Value="0.22" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <VisualState.Setters>
+                                            <Setter Target="ContentPresenter.Opacity" Value="0.4" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="ListenCard" TargetType="Border">
+            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="16" />
+        </Style>
+    </Page.Resources>
+
+    <Grid Padding="24,44,24,0">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="12" Margin="0,0,160,16" VerticalAlignment="Center">
+            <TextBlock x:Name="TitleText" FontSize="28" FontWeight="Bold" VerticalAlignment="Center"
+                       Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+            <TextBlock x:Name="StatusText" VerticalAlignment="Center" Margin="0,8,0,0" FontSize="13" Text=" "
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="16" Padding="0,0,12,32" MaxWidth="900" HorizontalAlignment="Left">
+
+                <InfoBar x:Name="NoticeBar" IsOpen="False" IsClosable="True" Severity="Informational" />
+
+                <!-- Amis (serveur de presence) -->
+                <Border x:Name="FriendsCard" Style="{StaticResource ListenCard}">
+                    <StackPanel Spacing="12">
+                        <TextBlock x:Name="FriendsHeader" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <TextBlock x:Name="FriendsHint" TextWrapping="Wrap" Opacity="0.7" FontSize="13" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <TextBox x:Name="ServerBox" TextWrapping="NoWrap" />
+                            <Button x:Name="ServerBtn" Grid.Column="1" VerticalAlignment="Bottom" Style="{StaticResource ListenBtn}" Click="ServerBtn_Click" />
+                        </Grid>
+                        <TextBlock x:Name="ServerStatusText" TextWrapping="Wrap" FontSize="12" Opacity="0.7" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+
+                        <!-- Creation du serveur en quelques clics (deploiement par l'API Cloudflare, sans Node.js) -->
+                        <Expander x:Name="SetupExpander" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                            <Expander.Header>
+                                <TextBlock x:Name="SetupHeader" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            </Expander.Header>
+                            <StackPanel Spacing="8">
+                                <TextBlock x:Name="SetupIntro" TextWrapping="Wrap" FontSize="13" Opacity="0.8" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                                <TextBlock x:Name="SetupStep1" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                                <HyperlinkButton x:Name="CfSignupLink" Padding="0" />
+                                <TextBlock x:Name="SetupStep2" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                                <HyperlinkButton x:Name="CfTokenLink" Padding="0" />
+                                <TextBlock x:Name="SetupStep3" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <PasswordBox x:Name="CfTokenBox" />
+                                    <Button x:Name="CfDeployBtn" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource ListenBtn}" Click="CfDeployBtn_Click" />
+                                </Grid>
+                                <ProgressBar x:Name="CfProgress" IsIndeterminate="True" Visibility="Collapsed" />
+                                <TextBlock x:Name="SetupResultText" TextWrapping="Wrap" FontSize="12" Opacity="0.8" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            </StackPanel>
+                        </Expander>
+
+                        <StackPanel x:Name="FriendsBody" Spacing="12" Visibility="Collapsed">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <TextBox x:Name="MyFriendCodeBox" IsReadOnly="True" TextWrapping="NoWrap" />
+                                <Button x:Name="CopyFriendCodeBtn" Grid.Column="1" VerticalAlignment="Bottom" Style="{StaticResource ListenBtn}" Click="CopyFriendCodeBtn_Click" />
+                            </Grid>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <TextBox x:Name="AddFriendBox" TextWrapping="NoWrap" />
+                                <Button x:Name="AddFriendBtn" Grid.Column="1" VerticalAlignment="Bottom" Style="{StaticResource ListenBtn}" Click="AddFriendBtn_Click" />
+                            </Grid>
+
+                            <StackPanel x:Name="IncomingPanel" Spacing="6" Visibility="Collapsed">
+                                <TextBlock x:Name="IncomingHeader" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                                <ListView x:Name="IncomingList" SelectionMode="None" MaxHeight="200">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="views:IncomingRow">
+                                            <Grid ColumnSpacing="8" Padding="0,4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{x:Bind Title}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                                <Button Grid.Column="1" Style="{StaticResource ListenBtn}" Content="{x:Bind AcceptText}" Tag="{x:Bind Key}" Click="IncomingAccept_Click" />
+                                                <Button Grid.Column="2" Style="{StaticResource ListenBtn}" Content="{x:Bind DeclineText}" Tag="{x:Bind Key}" Click="IncomingDecline_Click" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                            </StackPanel>
+
+                            <TextBlock x:Name="FriendsListHeader" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            <TextBlock x:Name="NoFriendsText" Opacity="0.6" FontSize="13" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            <ListView x:Name="FriendsList" SelectionMode="None" MaxHeight="320">
+                                <ListView.ItemTemplate>
+                                    <DataTemplate x:DataType="views:FriendRow">
+                                        <Grid ColumnSpacing="10" Padding="0,4">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Ellipse Width="10" Height="10" Fill="{x:Bind DotBrush}" VerticalAlignment="Center" />
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{x:Bind Sub}" Opacity="0.6" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                            <Button Grid.Column="2" Style="{StaticResource ListenBtn}" Content="{x:Bind InviteText}" IsEnabled="{x:Bind CanInvite}" Tag="{x:Bind Id}" Click="FriendInvite_Click" />
+                                            <Button Grid.Column="3" Style="{StaticResource ListenBtn}" Content="👋" IsEnabled="{x:Bind Online}" Tag="{x:Bind Id}" Click="FriendNudge_Click" />
+                                            <Button Grid.Column="4" Style="{StaticResource ListenBtn}" Padding="6" Background="Transparent" BorderThickness="0" Foreground="{ThemeResource TextFillColorPrimaryBrush}" Tag="{x:Bind Id}" Click="FriendRemove_Click">
+                                                <FontIcon Glyph="&#xE711;" FontSize="12" />
+                                            </Button>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                            <CheckBox x:Name="DndCheck" Checked="DndCheck_Changed" Unchecked="DndCheck_Changed" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Connexion manuelle (codes) -->
+                <Border x:Name="ConnectCard" Style="{StaticResource ListenCard}">
+                    <StackPanel Spacing="12">
+                        <TextBlock x:Name="ConnectHeader" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <TextBlock x:Name="ConnectHint" TextWrapping="Wrap" Opacity="0.7" FontSize="13" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBox x:Name="NameBox" Width="200" TextChanged="NameBox_TextChanged" />
+                            <Button x:Name="InviteBtn" VerticalAlignment="Bottom" Style="{StaticResource ListenBtn}" Click="InviteBtn_Click" />
+                            <Button x:Name="JoinBtn" VerticalAlignment="Bottom" Style="{StaticResource ListenBtn}" Click="JoinBtn_Click" />
+                        </StackPanel>
+
+                        <StackPanel x:Name="InvitePanel" Visibility="Collapsed" Spacing="8">
+                            <TextBlock x:Name="InviteLabel" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <TextBox x:Name="MyCodeBox" IsReadOnly="True" TextWrapping="NoWrap" />
+                                <Button x:Name="CopyInviteBtn" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource ListenBtn}" Click="CopyInviteBtn_Click" />
+                            </Grid>
+                            <TextBlock x:Name="ReplyLabel" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <TextBox x:Name="ReplyBox" TextWrapping="NoWrap" />
+                                <Button x:Name="ConnectBtn" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource ListenBtn}" Click="ConnectBtn_Click" />
+                            </Grid>
+                        </StackPanel>
+
+                        <StackPanel x:Name="JoinPanel" Visibility="Collapsed" Spacing="8">
+                            <TextBlock x:Name="JoinLabel" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <TextBox x:Name="FriendCodeBox" TextWrapping="NoWrap" />
+                                <Button x:Name="MakeReplyBtn" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource ListenBtn}" Click="MakeReplyBtn_Click" />
+                            </Grid>
+                            <TextBlock x:Name="MyReplyLabel" Visibility="Collapsed" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            <Grid x:Name="MyReplyRow" ColumnSpacing="8" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <TextBox x:Name="MyReplyBox" IsReadOnly="True" TextWrapping="NoWrap" />
+                                <Button x:Name="CopyReplyBtn" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource ListenBtn}" Click="CopyReplyBtn_Click" />
+                            </Grid>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Session -->
+                <Border x:Name="SessionCard" Style="{StaticResource ListenCard}" Visibility="Collapsed">
+                    <StackPanel Spacing="14">
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock x:Name="PeerText" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                                <TextBlock x:Name="StatsText" FontSize="12" Opacity="0.6" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            </StackPanel>
+                            <Button x:Name="DisconnectBtn" Grid.Column="1" Style="{StaticResource ListenBtn}" Click="DisconnectBtn_Click" />
+                        </Grid>
+
+                        <!-- Mode Together : le son passe par le lecteur normal de l'app -->
+                        <Expander x:Name="HelpExpander" IsExpanded="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                            <Expander.Header>
+                                <TextBlock x:Name="HelpTitleText" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            </Expander.Header>
+                            <TextBlock x:Name="HelpBodyText" TextWrapping="Wrap" Opacity="0.85" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        </Expander>
+
+                        <!-- La file partagee est celle de la page File d'attente -->
+
+                    </StackPanel>
+                </Border>
+
+                <!-- Reglages -->
+                <Border x:Name="SettingsCard" Style="{StaticResource ListenCard}">
+                    <StackPanel Spacing="10">
+                        <TextBlock x:Name="SettingsHeader" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <TextBlock x:Name="DelayLabel" FontSize="12" Opacity="0.7" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <Slider x:Name="DelaySlider" Minimum="400" Maximum="2000" StepFrequency="100" HorizontalAlignment="Stretch" ValueChanged="DelaySlider_ValueChanged" />
+                        <TextBlock x:Name="CalibLabel" FontSize="12" Opacity="0.7" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <Slider x:Name="CalibSlider" Minimum="-150" Maximum="150" StepFrequency="5" HorizontalAlignment="Stretch" ValueChanged="CalibSlider_ValueChanged" />
+                        <CheckBox x:Name="RemoteCheck" Checked="RemoteCheck_Changed" Unchecked="RemoteCheck_Changed" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <CheckBox x:Name="AlternateCheck" Checked="AlternateCheck_Changed" Unchecked="AlternateCheck_Changed" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                    </StackPanel>
+                </Border>
+
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Page>

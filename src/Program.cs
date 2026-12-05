@@ -29,7 +29,25 @@ namespace Resona
         {
             bool isRedirect = false;
             AppActivationArguments args = AppInstance.GetCurrent().GetActivatedEventArgs();
-            AppInstance keyInstance = AppInstance.FindOrRegisterForKey("ResonaMainInstance");
+#if DEBUG
+            // Debug : on prend la premiere cle libre (instance 1, 2, 3...), pour pouvoir lancer plusieurs instances en meme temps
+            // (et la Release a cote). Chaque instance a ses propres donnees : Resona-Dev, Resona-Dev-2, Resona-Dev-3...
+            AppInstance keyInstance = null!;
+            for (int i = 1; i <= 8; i++)
+            {
+                string suffix = i == 1 ? "" : "-" + i;
+                keyInstance = AppInstance.FindOrRegisterForKey("ResonaMainInstance-Dev" + suffix);
+                if (keyInstance.IsCurrent) { AppPaths.InstanceSuffix = suffix; break; }
+            }
+#else
+            // Test a deux sur le meme PC : avec RESONA_DATA_DIR (dossier de donnees isole, donc identite propre), cette instance a sa propre cle
+            // et peut tourner a cote de la Resona normale. Sans la variable : comportement inchange (une seule instance).
+            string? isolatedData = Environment.GetEnvironmentVariable("RESONA_DATA_DIR");
+            string instanceKey = string.IsNullOrWhiteSpace(isolatedData)
+                ? "ResonaMainInstance"
+                : "ResonaMainInstance-" + Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(isolatedData.Trim().ToLowerInvariant()))).Substring(0, 12);
+            AppInstance keyInstance = AppInstance.FindOrRegisterForKey(instanceKey);
+#endif
 
             if (keyInstance.IsCurrent)
             {

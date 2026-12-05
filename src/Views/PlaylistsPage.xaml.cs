@@ -31,6 +31,12 @@ namespace Resona.Views;
 public sealed partial class PlaylistsPage : Page
 {
 	private List<Track> _librarySnapshot = new List<Track>();
+
+	// Cache "le fichier existe encore ?" (chemin -> oui / non). La base garde la ligne d'un son dont le fichier a disparu (et playlist.TrackIds garde son id) :
+	// on le MASQUE de l'affichage tant que le fichier est introuvable, sans jamais le retirer de la playlist. S'il revient, il reapparait.
+	private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _fileExists = new(StringComparer.OrdinalIgnoreCase);
+
+	private bool IsAvailable(Track t) => _fileExists.GetOrAdd(t.FilePath ?? string.Empty, p => Helpers.TrackAvailability.Exists(p));
 	private List<Playlist> _playlists = new List<Playlist>();
 	private Playlist? _openPlaylist;
 	private List<Track> _opentracks = new List<Track>();
@@ -51,18 +57,23 @@ public sealed partial class PlaylistsPage : Page
 		}); UpdateSortButton();
 		InitSmartUi();
 		StartRmstimer();
+		AIHelper.EnabledChanged += ApplyAiVisibility;   // page unique gardee en memoire : le reglage change dans Parametres sans que Loaded ne se redeclenche
 		base.Loaded += delegate
 		{
 			MainWindow.GlobalClickOutside += OnGlobalClickOutside;
 			if (AIPanel != null)
 			{
-				AIPanel.Visibility = ((!App.Settings.Current.AIEnabled) ? Visibility.Collapsed : Visibility.Visible);
+				ApplyAiVisibility();
 			}
 	};
 		base.Unloaded += delegate
 		{
 			MainWindow.GlobalClickOutside -= OnGlobalClickOutside;
 		};
+	}
+	private void ApplyAiVisibility()
+	{
+		if (AIPanel != null) AIPanel.Visibility = App.Settings.Current.AIEnabled ? Visibility.Visible : Visibility.Collapsed;
 	}
 	private void OnGlobalClickOutside()
 	{
@@ -95,10 +106,10 @@ public sealed partial class PlaylistsPage : Page
 	}
 	private void UpdateRmsBars()
 	{
-		if (App.AudioEngine.State != NAudio.Wave.PlaybackState.Playing && _smoothedRms < 0.01f) { _smoothedRms = 0; return; }
+		if (!Helpers.PlaybackActivity.IsPlaying && _smoothedRms < 0.01f) { _smoothedRms = 0; return; }
 		if (!(_activeIndicatorGrid == null))
 		{
-			float currentRmsLevel = App.AudioEngine.State == NAudio.Wave.PlaybackState.Playing ? App.AudioEngine.CurrentRmsLevel : 0f;
+			float currentRmsLevel = Helpers.PlaybackActivity.IsPlaying ? Helpers.PlaybackActivity.RmsLevel : 0f;
 			_smoothedRms = _smoothedRms * 0.85f + currentRmsLevel * 0.15f;
 			float num = Math.Min(1f, _smoothedRms * 8f);
 			double num2 = (double)DateTime.UtcNow.Ticks / 10000.0;
@@ -144,6 +155,11 @@ public sealed partial class PlaylistsPage : Page
 	{
 		_librarySnapshot = await App.Cache.LoadAllTracksAsync();
 		_playlists = await App.Cache.LoadAllPlaylistsAsync();
+		// Quels sons des playlists ont encore leur fichier : verifie en arriere-plan pour ne pas bloquer l'interface.
+		_fileExists.Clear();
+		var referencedIds = new HashSet<string>(_playlists.Where(p => !p.IsSmart()).SelectMany(p => p.TrackIds));
+		var tracksToCheck = _librarySnapshot.Where(t => referencedIds.Contains(t.Id)).ToList();
+		await Task.Run(() => Helpers.TrackAvailability.Prefetch(tracksToCheck, _fileExists));
 		_smartCtx = null;
 		DetailPanel.Visibility = Visibility.Collapsed;
 		_openPlaylist = null;
@@ -460,8 +476,8 @@ public sealed partial class PlaylistsPage : Page
 	}
 	private List<Track> ResolvePlaylisttracks(Playlist playlist)
 	{
-		if (playlist.IsSmart()) return ResolveSmartTracks(playlist);
-		return playlist.TrackIds.Select(id => _librarySnapshot.FirstOrDefault(t => t.Id == id)).Where(t => t != null).ToList();
+		if (playlist.IsSmart()) return ResolveSmartTracks(playlist).Where(IsAvailable).ToList();
+		return playlist.TrackIds.Select(id => _librarySnapshot.FirstOrDefault(t => t.Id == id)).Where(t => t != null && IsAvailable(t)).ToList();
 	}
     private void TrackTitle_Click(object sender, RoutedEventArgs e)
     {
@@ -595,7 +611,7 @@ public sealed partial class PlaylistsPage : Page
 				string? coverPath = tuple.Item3;
 				totalMissing += missingPaths.Count;
 				Playlist playlist = new Playlist { Name = System.IO.Path.GetFileNameWithoutExtension(file.Name) };
-				if (!string.IsNullOrEmpty(coverPath)) { string appData = Windows.Storage.ApplicationData.Current.LocalFolder.Path; string coversDir = System.IO.Path.Combine(appData, "Covers"); System.IO.Directory.CreateDirectory(coversDir); string dest = System.IO.Path.Combine(coversDir, System.IO.Path.GetFileName(coverPath)); try { System.IO.File.Copy(coverPath, dest, true); playlist.CoverImagePath = dest; } catch {}
+				if (!string.IsNullOrEmpty(coverPath)) { string coversDir = AppPaths.PlaylistCoversDir; System.IO.Directory.CreateDirectory(coversDir); string dest = System.IO.Path.Combine(coversDir, System.IO.Path.GetFileName(coverPath)); try { System.IO.File.Copy(coverPath, dest, true); playlist.CoverImagePath = dest; } catch {}
 	}
 				var pathsToExtract = resolvedPaths.Where(p => !byPath.ContainsKey(p)).Distinct().ToList();
 				var extractedTracks = new System.Collections.Concurrent.ConcurrentBag<Track>();
@@ -1017,7 +1033,7 @@ public sealed partial class PlaylistsPage : Page
 		var border = FindChildByName<Border>(coverGrid, "PlayOverlay");
 		var fontIcon = FindChildByName<FontIcon>(coverGrid, "OverlayIcon");
 		if (border == null) return;
-		bool flag = isPlaying && App.AudioEngine.State != NAudio.Wave.PlaybackState.Paused;
+		bool flag = isPlaying && !Helpers.PlaybackActivity.IsPaused;
 		if (isHovered)
 		{
 			border.Visibility = Visibility.Visible;
@@ -1087,7 +1103,7 @@ public sealed partial class PlaylistsPage : Page
 	}
 		private void TrackListView_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
 	{
-		if ((e.OriginalSource as FrameworkElement)?.DataContext is Track track)
+		if ((e.OriginalSource as FrameworkElement)?.DataContext is Track track && EnsureOpenTrackAvailable(track))
 		{
 			ListViewItem listViewItem = TrackListView.ContainerFromItem(track) as ListViewItem;
 			if (listViewItem != null)
@@ -1157,7 +1173,7 @@ public sealed partial class PlaylistsPage : Page
 	}
 		private void PlayOverlay_Tapped(object sender, TappedRoutedEventArgs e)
 	{
-		if (sender is Border border && border.DataContext is Track track)
+		if (sender is Border border && border.DataContext is Track track && EnsureOpenTrackAvailable(track))
 		{
 			e.Handled = true;
 			if (border.Parent is Grid coverGrid)
@@ -1168,6 +1184,32 @@ public sealed partial class PlaylistsPage : Page
 			App.MainWindowInstance?.PlayTrack(track, _opentracks, false, false, (Resona.Models.Strings.Current.IsFr ? "La playlist : " : "Playlist: ") + (_openPlaylist?.Name ?? ""));
 		}
 	}
+	// Un son de la playlist ouverte n'existe plus (fichier supprime / deplace depuis l'ouverture) : on actualise l'affichage au lieu d'echouer au clic.
+	private bool EnsureOpenTrackAvailable(Track track)
+	{
+		if (Helpers.TrackAvailability.Exists(track.FilePath)) return true;
+		RefreshOpenPlaylist();
+		return false;
+	}
+
+	/// <summary>Reverifie les fichiers de la playlist ouverte et met l'affichage a jour. Les ids restent dans la playlist :
+	/// un son dont le fichier revient reapparait au prochain affichage.</summary>
+	public async void RefreshOpenPlaylist()
+	{
+		var playlist = _openPlaylist;
+		if (playlist == null) return;
+		try
+		{
+			List<Track> candidates = playlist.IsSmart()
+				? ResolveSmartTracks(playlist).ToList()
+				: playlist.TrackIds.Select(id => _librarySnapshot.FirstOrDefault(t => t.Id == id)).Where(t => t != null).ToList();
+			await Task.Run(() => Helpers.TrackAvailability.Prefetch(candidates, _fileExists));
+			if (_openPlaylist != playlist) return;
+			OpenPlaylistDetail(playlist);
+		}
+		catch { }
+	}
+
 	private static T? FindChildByName<T>(DependencyObject parent, string name) where T : FrameworkElement
 	{
 		int childrenCount = VisualTreeHelper.GetChildrenCount(parent);

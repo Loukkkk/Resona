@@ -31,5 +31,6 @@ public sealed partial class PlaylistDetailPage
 		var ctx = SmartContext.Build(favoriteIds);
 		_tracks = SmartPlaylistEngine.Evaluate(def, _librarySnapshot, ctx);
 		BuildUI();
+		_ = RefreshMissingTracksAsync();   // masque les sons dont le fichier a disparu
 	}
 }

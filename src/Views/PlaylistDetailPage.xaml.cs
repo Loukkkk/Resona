@@ -84,10 +84,10 @@ public sealed partial class PlaylistDetailPage : Page
 
 	private void UpdateRmsBars()
 	{
-		if (App.AudioEngine.State != NAudio.Wave.PlaybackState.Playing && _smoothedRms < 0.01f) { _smoothedRms = 0; return; }
+		if (!Helpers.PlaybackActivity.IsPlaying && _smoothedRms < 0.01f) { _smoothedRms = 0; return; }
 		if (!(_activeIndicatorGrid == null))
 		{
-			float currentRmsLevel = App.AudioEngine.State == NAudio.Wave.PlaybackState.Playing ? App.AudioEngine.CurrentRmsLevel : 0f;
+			float currentRmsLevel = Helpers.PlaybackActivity.IsPlaying ? Helpers.PlaybackActivity.RmsLevel : 0f;
 			_smoothedRms = _smoothedRms * 0.85f + currentRmsLevel * 0.15f;
 			float num = Math.Min(1f, _smoothedRms * 8f);
 			double num2 = (double)DateTime.UtcNow.Ticks / 10000.0;
@@ -143,7 +143,7 @@ public sealed partial class PlaylistDetailPage : Page
 			select lib.FirstOrDefault((Track t) => t.Id == id) into t
 			where t != null
 			select t).Cast<Track>().ToList();
-		if (playlist.IsSmart()) _ = LoadSmartTracksAsync();
+		if (playlist.IsSmart()) _ = LoadSmartTracksAsync(); else _ = RefreshMissingTracksAsync();
 		BuildUI();
 	}
 
@@ -152,6 +152,58 @@ public sealed partial class PlaylistDetailPage : Page
 		base.OnNavigatedFrom(e);
 		_rmsTimer?.Stop();
 		_rmsTimer = null;
+	}
+
+	private int _missingSeq;
+
+	// Les sons dont le fichier est introuvable sont MASQUES de l'affichage mais restent dans playlist.TrackIds : si le fichier revient,
+	// le son reapparait a la prochaine ouverture. (La base garde aussi la ligne du son, et son id est reutilise pour le meme chemin.)
+	public void RefreshMissingTracks() => _ = RefreshMissingTracksAsync();
+
+	private async Task RefreshMissingTracksAsync()
+	{
+		var playlist = _playlist;
+		if (playlist == null) return;
+		int seq = ++_missingSeq;
+		List<Track> candidates = playlist.IsSmart() ? _tracks.ToList() : ResolveFromLibrary(playlist);
+		// Hors thread UI : un disque reseau / externe absent peut etre lent a repondre.
+		List<Track> present = await Task.Run(() => candidates.Where(t => Helpers.TrackAvailability.Exists(t.FilePath)).ToList());
+		if (seq != _missingSeq || !ReferenceEquals(playlist, _playlist)) return;
+		if (present.Count == _tracks.Count && present.SequenceEqual(_tracks)) return;   // rien n'a change : on ne touche pas a l'affichage
+		SetPlaylistContext(playlist, present);
+	}
+
+	private List<Track> ResolveFromLibrary(Playlist playlist)
+	{
+		var byId = new Dictionary<string, Track>();
+		foreach (var t in _librarySnapshot) byId.TryAdd(t.Id, t);
+		var list = new List<Track>();
+		foreach (var id in playlist.TrackIds)
+		{
+			if (byId.TryGetValue(id, out var track)) list.Add(track);
+		}
+		return list;
+	}
+
+	// Un son dont le fichier a disparu depuis l'affichage : on actualise la liste au lieu d'echouer au clic.
+	private bool EnsureTrackAvailable(Track track)
+	{
+		if (Helpers.TrackAvailability.Exists(track.FilePath)) return true;
+		RefreshMissingTracks();
+		return false;
+	}
+
+	// Les sons masques (fichier introuvable) gardent leur place dans la playlist quand on reordonne les sons affiches.
+	private List<string> MergeKeepingHiddenIds(List<string> shownInNewOrder)
+	{
+		var shown = new HashSet<string>(shownInNewOrder);
+		var result = new List<string>(shownInNewOrder);
+		var original = _playlist.TrackIds;
+		for (int i = 0; i < original.Count; i++)
+		{
+			if (!shown.Contains(original[i])) result.Insert(Math.Min(i, result.Count), original[i]);
+		}
+		return result;
 	}
 
 	private void UpdateDisplayedTracks(List<Track> newItems)
@@ -301,7 +353,7 @@ public sealed partial class PlaylistDetailPage : Page
 		{
 			return;
 		}
-		bool flag = isPlaying && App.AudioEngine.State != NAudio.Wave.PlaybackState.Paused;
+		bool flag = isPlaying && !Helpers.PlaybackActivity.IsPaused;
 		if (isHovered)
 		{
 			border.Visibility = Visibility.Visible;
@@ -349,7 +401,7 @@ public sealed partial class PlaylistDetailPage : Page
 		private void PlayOverlay_Tapped(object sender, TappedRoutedEventArgs e)
 	{
 		if (MainWindow.LastClickWasXButton) { MainWindow.LastClickWasXButton = false; return; }
-		if (sender is FrameworkElement { DataContext: Track dataContext } frameworkElement)
+		if (sender is FrameworkElement { DataContext: Track dataContext } frameworkElement && EnsureTrackAvailable(dataContext))
 		{
 			if (dataContext.IsPlaying)
 			{
@@ -380,7 +432,7 @@ public sealed partial class PlaylistDetailPage : Page
 
 	private void TrackListView_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
 	{
-		if ((e.OriginalSource as FrameworkElement)?.DataContext is Track track)
+		if ((e.OriginalSource as FrameworkElement)?.DataContext is Track track && EnsureTrackAvailable(track))
 		{
 			ListViewItem listViewItem = TrackListView.ContainerFromItem(track) as ListViewItem;
 			if (listViewItem != null)
@@ -747,7 +799,7 @@ public sealed partial class PlaylistDetailPage : Page
 		
 		// Playlist intelligente : contenu calcule par les regles, l'ordre manuel n'est pas enregistre.
 		if (_playlist.IsSmart()) return;
-		_playlist.TrackIds = _tracks.Select(t => t.Id).ToList();
+		_playlist.TrackIds = MergeKeepingHiddenIds(_tracks.Select(t => t.Id).ToList());
 		_ = App.Cache.UpsertPlaylistAsync(_playlist);
 		
 		App.MainWindowInstance?.RefreshQueueIfMatches(_tracks);

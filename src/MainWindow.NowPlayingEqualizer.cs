@@ -10,8 +10,8 @@ namespace Resona;
 
 /// <summary>
 /// Animation "equalizer" optionnelle en bas de la grosse cover centrale (vue lecteur "En cours de lecture").
-/// Desactivee par defaut (Parametres > Apparence). Les barres suivent le niveau RMS et les basses du moteur audio
-/// (gauche = plutot les basses, droite = plutot le niveau global), avec une oscillation propre a chaque barre.
+/// Desactivee par defaut (Parametres > Apparence). Les barres sont un vrai analyseur de spectre : FFT du son en cours de lecture,
+/// regroupee en 24 bandes de frequences (graves a gauche, aigus a droite), voir SpectrumAnalyzer.
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -20,8 +20,8 @@ public sealed partial class MainWindow
 
     private readonly List<ScaleTransform> _eqBarScales = new();
     private readonly float[] _eqLevels = new float[EqBarCount];
-    private float _eqSmoothedRms;
-    private float _eqSmoothedBass;
+    private readonly Resona.Services.SpectrumAnalyzer _eqAnalyzer = new(EqBarCount);
+    private readonly float[] _eqSpectrum = new float[EqBarCount];
     private SolidColorBrush? _eqBrush;   // brush partage par toutes les barres (couleur = moyenne de la cover, contrastee)
     private Color _eqColorApplied;
 
@@ -142,8 +142,7 @@ public sealed partial class MainWindow
 
     private void ResetEqualizerBars()
     {
-        _eqSmoothedRms = 0f;
-        _eqSmoothedBass = 0f;
+        _eqAnalyzer.Reset();
         for (int i = 0; i < _eqBarScales.Count; i++)
         {
             _eqLevels[i] = 0f;
@@ -160,22 +159,18 @@ public sealed partial class MainWindow
 
             bool playing = App.AudioEngine.State == NAudio.Wave.PlaybackState.Playing;
             UpdateEqualizerColor(false);
-            float rmsTarget = playing ? Math.Min(1f, App.AudioEngine.CurrentRmsLevel * 8f) : 0f;
-            float bassTarget = playing ? Math.Min(1f, App.AudioEngine.CurrentBassLevel * 3f) : 0f;
+            if (playing)
+            {
+                App.AudioEngine.CopyRecentMono(_eqAnalyzer.Samples, out int sampleRate);
+                _eqAnalyzer.Analyze(sampleRate, _eqSpectrum);
+            }
 
-            // Attaque rapide, descente plus douce : evite l'effet stroboscopique.
-            _eqSmoothedRms += (rmsTarget - _eqSmoothedRms) * (rmsTarget > _eqSmoothedRms ? 0.5f : 0.15f);
-            _eqSmoothedBass += (bassTarget - _eqSmoothedBass) * (bassTarget > _eqSmoothedBass ? 0.5f : 0.15f);
-
-            double t = Environment.TickCount64 / 1000.0;
             for (int i = 0; i < EqBarCount; i++)
             {
-                float p = i / (float)(EqBarCount - 1);
-                float source = _eqSmoothedBass * (1f - p) + _eqSmoothedRms * p;
-                float wobble = 0.55f + 0.45f * (float)Math.Sin(t * (3.2 + i * 0.37) + i * 1.7);
-                float target = playing ? Math.Clamp(Math.Max(0.06f, source * wobble * 1.15f), 0.05f, 1f) : 0.05f;
+                float target = playing ? Math.Clamp(_eqSpectrum[i], 0.05f, 1f) : 0.05f;
 
-                _eqLevels[i] += (target - _eqLevels[i]) * (target > _eqLevels[i] ? 0.55f : 0.18f);
+                // Attaque quasi instantanee (les percussions ressortent), descente plus douce (pas d'effet stroboscopique).
+                _eqLevels[i] += (target - _eqLevels[i]) * (target > _eqLevels[i] ? 0.8f : 0.22f);
                 _eqBarScales[i].ScaleY = Math.Max(0.05, _eqLevels[i]);
             }
         }

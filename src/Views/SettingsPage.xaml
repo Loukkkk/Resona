@@ -200,6 +200,40 @@
 
                         <Rectangle Height="1" Fill="{ThemeResource CardStrokeColorDefaultBrush}" Opacity="0.3" Margin="0,-4" />
 
+                        <ToggleSwitch x:Name="ShowAllCoversSwitch"
+                                      Header="{x:Bind models:Strings.Current.SettingsPage_Header_ShowAllCovers, Mode=OneWay}"
+                                      OnContent="{x:Bind models:Strings.Current.SettingsPage_Content_Activ, Mode=OneWay}" OffContent="{x:Bind models:Strings.Current.SettingsPage_Content_Dsactiv, Mode=OneWay}"
+                                      Toggled="ShowAllCoversSwitch_Toggled"
+                                      Foreground="{StaticResource ToggleSwitchForegroundBrush}">
+                            <ToggleSwitch.HeaderTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Foreground="{StaticResource ToggleSwitchForegroundBrush}" />
+                                </DataTemplate>
+                            </ToggleSwitch.HeaderTemplate>
+                        </ToggleSwitch>
+                        <TextBlock Text="{x:Bind models:Strings.Current.SettingsPage_Text_ShowAllCoversDesc, Mode=OneWay}"
+                                   TextWrapping="Wrap" Opacity="0.6" FontSize="12"
+                                   Margin="0,-12,0,0" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+
+                        <Rectangle Height="1" Fill="{ThemeResource CardStrokeColorDefaultBrush}" Opacity="0.3" Margin="0,-4" />
+
+                        <ToggleSwitch x:Name="AutoTagQualitySwitch"
+                                      Header="{x:Bind models:Strings.Current.SettingsPage_Header_AutoTagQuality, Mode=OneWay}"
+                                      OnContent="{x:Bind models:Strings.Current.SettingsPage_Content_Activ, Mode=OneWay}" OffContent="{x:Bind models:Strings.Current.SettingsPage_Content_Dsactiv, Mode=OneWay}"
+                                      Toggled="AutoTagQualitySwitch_Toggled"
+                                      Foreground="{StaticResource ToggleSwitchForegroundBrush}">
+                            <ToggleSwitch.HeaderTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Foreground="{StaticResource ToggleSwitchForegroundBrush}" />
+                                </DataTemplate>
+                            </ToggleSwitch.HeaderTemplate>
+                        </ToggleSwitch>
+                        <TextBlock Text="{x:Bind models:Strings.Current.SettingsPage_Text_AutoTagQualityDesc, Mode=OneWay}"
+                                   TextWrapping="Wrap" Opacity="0.6" FontSize="12"
+                                   Margin="0,-12,0,0" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+
+                        <Rectangle Height="1" Fill="{ThemeResource CardStrokeColorDefaultBrush}" Opacity="0.3" Margin="0,-4" />
+
                         <ToggleSwitch x:Name="CoverSwitch"
                                       Header="{x:Bind models:Strings.Current.SettingsPage_Header_Rechercheautomatique, Mode=OneWay}"
                                       OnContent="{x:Bind models:Strings.Current.SettingsPage_Content_Activ, Mode=OneWay}" OffContent="{x:Bind models:Strings.Current.SettingsPage_Content_Dsactiv, Mode=OneWay}"
@@ -577,6 +611,27 @@
 
                         <Rectangle Height="1" Fill="{ThemeResource CardStrokeColorDefaultBrush}" Opacity="0.3" Margin="0,-4" />
 
+                        <ToggleSwitch x:Name="CrossfeedSwitch"
+                                      Header="{x:Bind models:Strings.Current.SettingsPage_Header_Crossfeed, Mode=OneWay}"
+                                      OnContent="{x:Bind models:Strings.Current.SettingsPage_Content_Activ, Mode=OneWay}" OffContent="{x:Bind models:Strings.Current.SettingsPage_Content_Dsactiv, Mode=OneWay}"
+                                      Toggled="CrossfeedSwitch_Toggled"
+                                      Foreground="{StaticResource ToggleSwitchForegroundBrush}">
+                            <ToggleSwitch.HeaderTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Foreground="{StaticResource ToggleSwitchForegroundBrush}" />
+                                </DataTemplate>
+                            </ToggleSwitch.HeaderTemplate>
+                        </ToggleSwitch>
+                        <TextBlock Text="{x:Bind models:Strings.Current.SettingsPage_Text_CrossfeedDesc, Mode=OneWay}"
+                                   TextWrapping="Wrap" Opacity="0.6" FontSize="12" Margin="0,-12,0,0"
+                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <StackPanel x:Name="CrossfeedPanel" Visibility="Collapsed" Spacing="8">
+                            <TextBlock Text="{x:Bind models:Strings.Current.SettingsPage_Text_CrossfeedAmount, Mode=OneWay}" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            <Slider x:Name="CrossfeedAmountSlider" Minimum="0" Maximum="100" StepFrequency="5" TickFrequency="25" TickPlacement="Outside" ValueChanged="CrossfeedAmountSlider_ValueChanged" />
+                        </StackPanel>
+
+                        <Rectangle Height="1" Fill="{ThemeResource CardStrokeColorDefaultBrush}" Opacity="0.3" Margin="0,-4" />
+
                         <ToggleSwitch x:Name="EqualizerSwitch"
                                       Header="{x:Bind models:Strings.Current.SettingsPage_Header_Activerlgaliseur, Mode=OneWay}"
                                       OnContent="{x:Bind models:Strings.Current.SettingsPage_Content_Activ, Mode=OneWay}" OffContent="{x:Bind models:Strings.Current.SettingsPage_Content_Dsactiv, Mode=OneWay}"
@@ -824,6 +879,21 @@
                                 <TextBlock Text="{x:Bind models:Strings.Current.SettingsPage_Text_GrainAmount, Mode=OneWay}" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                                 <Slider x:Name="GrainAmountSlider" Minimum="5" Maximum="100" StepFrequency="5" TickFrequency="10" TickPlacement="Outside" ValueChanged="GrainAmountSlider_ValueChanged" />
                             </StackPanel>
+                            <!-- Grain anime : sous le reglage d'intensite, grise si le grain est desactive -->
+                            <ToggleSwitch x:Name="GrainAnimatedSwitch"
+                                          Header="{x:Bind models:Strings.Current.SettingsPage_Header_GrainAnimated, Mode=OneWay}"
+                                          OnContent="{x:Bind models:Strings.Current.SettingsPage_Content_Activ, Mode=OneWay}" OffContent="{x:Bind models:Strings.Current.SettingsPage_Content_Dsactiv, Mode=OneWay}"
+                                          Toggled="GrainAnimatedSwitch_Toggled"
+                                          Foreground="{StaticResource ToggleSwitchForegroundBrush}">
+                                <ToggleSwitch.HeaderTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}" TextWrapping="Wrap" Foreground="{StaticResource ToggleSwitchForegroundBrush}" />
+                                    </DataTemplate>
+                                </ToggleSwitch.HeaderTemplate>
+                            </ToggleSwitch>
+                            <TextBlock x:Name="GrainAnimatedHint" Text="{x:Bind models:Strings.Current.SettingsPage_Text_GrainAnimatedDesc, Mode=OneWay}"
+                                       TextWrapping="Wrap" Opacity="0.6" FontSize="12"
+                                       Margin="0,-12,0,0" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
 
                             <Rectangle Height="1" Fill="{ThemeResource CardStrokeColorDefaultBrush}" Opacity="0.3" Margin="0,-4" />
 

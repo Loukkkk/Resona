@@ -48,8 +48,23 @@ public static class CoverCacheService
         return exists;
     }
 
+    // Fichiers de pochette reecrits sous le meme nom pendant cette session. WinUI garde son propre cache d'images par adresse :
+    // sans IgnoreImageCache, il resservirait l'ancienne image meme apres avoir vide le cache de l'app.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _rewritten = new(StringComparer.OrdinalIgnoreCase);
+
+    public static Microsoft.UI.Xaml.Media.Imaging.BitmapImage CreateBitmap(string path, int decodePixelWidth = 0)
+    {
+        var bmp = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+        // Les options doivent etre posees AVANT UriSource.
+        if (_rewritten.ContainsKey(path)) bmp.CreateOptions = Microsoft.UI.Xaml.Media.Imaging.BitmapCreateOptions.IgnoreImageCache;
+        if (decodePixelWidth > 0) bmp.DecodePixelWidth = decodePixelWidth;
+        bmp.UriSource = new Uri(path);
+        return bmp;
+    }
+
     public static void ClearCache(string path)
     {
+        _rewritten[path] = 0;
         _existsCache.TryRemove(path, out _);
         if (_bitmapCache.Remove(path, out var removedNode)) _bitmapLru.Remove(removedNode);
     }
@@ -75,8 +90,7 @@ public static class CoverCacheService
             if (cachedNode.Value.width >= decodePixelWidth) return cachedNode.Value.bmp;
             try
             {
-                var bigger = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage { DecodePixelWidth = decodePixelWidth };
-                bigger.UriSource = new Uri(path);
+                var bigger = CreateBitmap(path, decodePixelWidth);
                 cachedNode.Value = (path, bigger, decodePixelWidth);
                 return bigger;
             }
@@ -85,8 +99,7 @@ public static class CoverCacheService
 
         try
         {
-            var bmp = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage { DecodePixelWidth = decodePixelWidth };
-            bmp.UriSource = new Uri(path);
+            var bmp = CreateBitmap(path, decodePixelWidth);
 
             // Eviction LRU : on retire les entrees les moins recemment utilisees.
             while (_bitmapCache.Count >= MaxEntries && _bitmapLru.Last != null)
@@ -100,6 +113,29 @@ public static class CoverCacheService
             return bmp;
         }
         catch { return null; }
+    }
+
+    /// <summary>
+    /// Decode une pochette AVANT de l'attribuer a un son, et la place dans le cache : les listes la recoivent deja prete, sans image
+    /// vide (icone musique) le temps du chargement. A appeler depuis le thread UI.
+    /// </summary>
+    public static async Task PreloadAsync(string path, int decodePixelWidth)
+    {
+        try
+        {
+            byte[] bytes = await System.IO.File.ReadAllBytesAsync(path);
+            using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+            await stream.WriteAsync(System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(bytes));
+            stream.Seek(0);
+            var bmp = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage { DecodePixelWidth = decodePixelWidth };
+            await bmp.SetSourceAsync(stream);   // termine une fois l'image decodee
+            if (_bitmapCache.Remove(path, out var oldNode)) _bitmapLru.Remove(oldNode);
+            _bitmapCache[path] = _bitmapLru.AddFirst((path, bmp, decodePixelWidth));
+        }
+        catch (Exception ex)
+        {
+            LogService.Write("Cover", ex, "prechargement de la pochette " + path);
+        }
     }
 
     public static void Clear()
@@ -217,11 +253,28 @@ public async Task<System.Collections.Generic.List<string>> SearchGoogleImagesAsy
         // Recherche Google Images reelle (tbm=isch), filtree sur les images carrees (ratio 1:1 via tbs=iar:s),
         // avec repli automatique sur Bing Images si Google echoue (blocage, captcha, structure changee...).
         var results = await SearchGoogleImagesInternalAsync(query, count);
-        if (results.Count == 0)
+        // Repli sur Bing des qu'il y a trop peu de vraies images (et plus seulement s'il y en a 0) : une page Google degradee ne doit pas bloquer le repli.
+        if (results.Count < Math.Min(4, count))
         {
-            try { results = await SearchBingImagesAsync(query, count); }
+            try
+            {
+                foreach (var u in await SearchBingImagesAsync(query, count))
+                    if (!results.Contains(u)) results.Add(u);
+            }
             catch (Exception ex) { System.Diagnostics.Debug.WriteLine("Bing Images fallback error: " + ex.Message); }
         }
+        // Un seul nouvel essai si rien du tout (page intermittente) : avant, il fallait relancer la recherche a la main.
+        if (results.Count == 0)
+        {
+            await Task.Delay(400);
+            results = await SearchGoogleImagesInternalAsync(query, count);
+            if (results.Count == 0)
+            {
+                try { results = await SearchBingImagesAsync(query, count); }
+                catch (Exception ex) { System.Diagnostics.Debug.WriteLine("Bing Images retry error: " + ex.Message); }
+            }
+        }
+        if (results.Count > count) results = results.Take(count).ToList();
         return results;
     }
 
@@ -232,11 +285,9 @@ public async Task<System.Collections.Generic.List<string>> SearchGoogleImagesAsy
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:127.0) Gecko/20100101 Firefox/127.0",
     };
 
-    private static string PickUserAgent()
-    {
-        int idx = Random.Shared.Next(DesktopUserAgents.Length);
-        return DesktopUserAgents[idx];
-    }
+    // User-Agent fixe : le tirage au hasard faisait servir par Google des pages tres differentes d'un clic a l'autre
+    // (la 1re recherche pouvait etre une page degradee sans vrais resultats, la 2e marchait).
+    private static string PickUserAgent() => DesktopUserAgents[0];
 
     private async Task<System.Collections.Generic.List<string>> SearchGoogleImagesInternalAsync(string query, int count)
     {
@@ -280,6 +331,27 @@ public async Task<System.Collections.Generic.List<string>> SearchGoogleImagesAsy
             // soit non echappees (/) dans ce JSON brut : on matche les deux formes. On exclut les assets statiques
             // propres a Google (gstatic, favicon, logos...).
             var candidates = new System.Collections.Generic.List<string>();
+
+            // 1) Vrais resultats d'images : Google les place sous la forme ["url", hauteur, largeur]. Les dimensions permettent d'ecarter les icones et logos
+            // d'interface (Drive, ChatGPT...) que la recherche generique ci-dessous ramassait et qui s'affichaient alors comme seules "pochettes".
+            foreach (System.Text.RegularExpressions.Match sm in System.Text.RegularExpressions.Regex.Matches(
+                html,
+                @"\[""(https?:(?:\\/\\/|//)[^""\\]+?\.(?:jpg|jpeg|png|webp))"",(\d{2,5}),(\d{2,5})\]",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            {
+                if (!int.TryParse(sm.Groups[2].Value, out int imgH) || !int.TryParse(sm.Groups[3].Value, out int imgW)) continue;
+                if (imgW < 300 || imgH < 300) continue;
+                double aspect = (double)imgW / imgH;
+                if (aspect < 0.85 || aspect > 1.18) continue;
+                string rawUrl = sm.Groups[1].Value.Replace("\\/", "/");
+                string structuredUrl;
+                try { structuredUrl = System.Text.RegularExpressions.Regex.Unescape(rawUrl); }
+                catch { structuredUrl = rawUrl; }
+                if (IsUnwantedImageHost(structuredUrl)) continue;
+                if (!candidates.Contains(structuredUrl)) candidates.Add(structuredUrl);
+            }
+            int structuredCount = candidates.Count;
+
             var matches = System.Text.RegularExpressions.Regex.Matches(
                 html,
                 "\"(https?:(?:\\\\/\\\\/|//)[^\"\\\\]+?\\.(?:jpg|jpeg|png|webp))\"",
@@ -293,7 +365,7 @@ public async Task<System.Collections.Generic.List<string>> SearchGoogleImagesAsy
                 catch { imgUrl = raw; }
 
                 if (IsUnwantedImageHost(imgUrl)) continue;
-                if (!candidates.Contains(imgUrl)) candidates.Add(imgUrl);
+                if (structuredCount == 0 && !candidates.Contains(imgUrl)) candidates.Add(imgUrl);   // recherche generique : seulement si aucun vrai resultat structure
             }
 
             // Repli : variante de template ou les URLs sont dans des attributs data-src/data-iurl non JSON.
@@ -413,7 +485,13 @@ public async Task<System.Collections.Generic.List<string>> SearchGoogleImagesAsy
         string lower = url.ToLowerInvariant();
         // On exclut les assets d'interface des moteurs de recherche eux-memes (logos, icones UI),
         // qui n'ont rien a voir avec des pochettes d'album.
-        return lower.Contains("gstatic.com/images") ||
+        return lower.Contains("gstatic.com") ||
+               lower.Contains("googleusercontent.com") ||
+               lower.Contains("google.com/") ||
+               lower.Contains("googleapis.com") ||
+               lower.Contains("chatgpt") ||
+               lower.Contains("openai.com") ||
+               lower.Contains("oaistatic") ||
                lower.Contains("google.com/logos") ||
                lower.Contains("bing.com/rp/") ||
                lower.Contains("th.bing.com/th/id/or") ||
@@ -431,7 +509,8 @@ public async Task<System.Collections.Generic.List<string>> SearchGoogleImagesAsy
     {
         string a = (artist ?? "").Trim().ToLowerInvariant();
         string b = (album ?? "").Trim().ToLowerInvariant();
-        if (string.IsNullOrEmpty(a) && string.IsNullOrEmpty(b))
+        // Album inconnu : ce n'est pas un album, chaque son garde sa propre pochette.
+        if (IsUnknownAlbum(album))
         {
             return fallbackTrackId;
         }
@@ -439,6 +518,40 @@ public async Task<System.Collections.Generic.List<string>> SearchGoogleImagesAsy
         byte[] hash = md5.ComputeHash(Encoding.UTF8.GetBytes(a + "|" + b));
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
+
+    /// <summary>
+    /// Cle de fichier pour une pochette INTEGREE a un son. Option "Afficher toutes les covers" desactivee : une cle par album (une cover partagee).
+    /// Activee : cle = empreinte du CONTENU de l'image, donc chaque son garde sa vraie cover, et deux sons dont l'image est identique pointent vers
+    /// le meme fichier (une seule copie sur disque et en memoire). Prefixe "e" : aucune collision possible avec les cles d'album (32 caracteres).
+    /// </summary>
+    public static string GetEmbeddedCoverKey(string? artist, string? album, string fallbackTrackId, byte[]? imageBytes)
+    {
+        // Album inconnu : meme traitement que "Afficher toutes les covers". L'empreinte de l'image est stable d'un scan a l'autre,
+        // contrairement a l'Id d'un son relu (provisoire tant qu'il n'est pas enregistre en base).
+        if ((App.Settings.Current.ShowAllCovers || IsUnknownAlbum(album)) && imageBytes != null && imageBytes.Length > 0)
+        {
+            using var md5 = System.Security.Cryptography.MD5.Create();
+            return "e" + Convert.ToHexString(md5.ComputeHash(imageBytes)).ToLowerInvariant();
+        }
+        return GetAlbumCacheKey(artist, album, fallbackTrackId);
+    }
+
+    // Comparaison exacte : un vrai album dont le titre contient "unknown" (ex. "Unknown Pleasures") reste un album.
+    private static bool IsUnknownAlbum(string? album)
+    {
+        string name = (album ?? "").Trim();
+        return name.Length == 0
+            || name.Equals("Album inconnu", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Unknown album", StringComparison.OrdinalIgnoreCase)
+            || IsSingleAlbum(name);
+    }
+
+    // Le mot "single" (ou "singles") n'importe ou dans le nom de l'album : pas un vrai album, chaque son garde sa pochette.
+    // Mot entier uniquement ("Singleton" n'est pas concerne).
+    public static bool IsSingleAlbum(string? name)
+        => System.Text.RegularExpressions.Regex.IsMatch((name ?? "").Trim(),
+            @"\bsingles?\b",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     public async Task<string?> FindAndCacheCoverAsync(string trackId, string artist, string album, string title = "", string? filePath = null)
     {
@@ -1479,8 +1592,12 @@ public static class LocalLyricsService
     {
         try
         {
-            using var file = TagLib.File.Create(filePath);
-            string? embedded = file.Tag.Lyrics;
+            // Opus : lecture directe du seul champ LYRICS (OpusLyricsReader.cs), sans charger la pochette integree. Sinon TagLib.
+            if (!OpusLyricsReader.TryRead(filePath, out string? embedded))
+            {
+                using var file = TagLib.File.Create(filePath);
+                embedded = file.Tag.Lyrics;
+            }
             if (!string.IsNullOrWhiteSpace(embedded))
             {
                 return new LocalLyricsResult { Text = embedded, IsSynced = LooksLikeLrc(embedded) };
@@ -1748,6 +1865,15 @@ public class LibraryScannerService
     public static bool IsSupportedAudio(string path)
         => SupportedExtensions.Contains(Path.GetExtension(path).ToLowerInvariant());
 
+    /// <summary>Fichier intermediaire de yt-dlp / ffmpeg (ex. "son.temp.opus", ".part", ".ytdl") : a ne jamais ouvrir, ca bloque son renommage.</summary>
+    public static bool IsTransientDownloadFile(string path)
+    {
+        string name = Path.GetFileName(path);
+        return name.Contains(".temp.", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith(".part", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith(".ytdl", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static readonly string[] SupportedExtensions =
     {
         ".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".wma", ".alac", ".aiff", ".aif",
@@ -1770,7 +1896,7 @@ public class LibraryScannerService
             foreach (var entry in entries)
             {
                 if (Directory.Exists(entry)) stack.Push(entry);
-                else if (SupportedExtensions.Contains(Path.GetExtension(entry).ToLowerInvariant()) && !excluded.Contains(entry))
+                else if (SupportedExtensions.Contains(Path.GetExtension(entry).ToLowerInvariant()) && !IsTransientDownloadFile(entry) && !excluded.Contains(entry))
                     yield return entry;
             }
         }
@@ -1981,6 +2107,53 @@ public class LibraryCacheService
         cmd.CommandText = "UPDATE Tracks SET CoverArtPath = NULL";
         await cmd.ExecuteNonQueryAsync();
     }
+
+    /// <summary>
+    /// Apres un vidage du cache des covers : remet pour chaque son la pochette integree a son FICHIER (celle que le scan avait extraite), car le scan ne
+    /// relit que les sons nouveaux et ne les regenererait jamais. Les sons sans pochette integree restent sans cover (retrouvee en ligne a la lecture si l'option est active).
+    /// Renvoie Id du son -> chemin de la cover, pour mettre a jour l'affichage.
+    /// </summary>
+    public async Task<Dictionary<string, string>> RestoreEmbeddedCoversAsync(Func<string, byte[]?> readEmbeddedCover, string coverDir)
+    {
+        var result = new Dictionary<string, string>();
+        var tracks = await LoadAllTracksAsync();
+        Directory.CreateDirectory(coverDir);
+        await Task.Run(() =>
+        {
+            foreach (var t in tracks)
+            {
+                try
+                {
+                    if (string.IsNullOrEmpty(t.FilePath) || !System.IO.File.Exists(t.FilePath)) continue;
+                    byte[]? bytes = readEmbeddedCover(t.FilePath);
+                    if (bytes == null || bytes.Length == 0) continue;
+                    string key = CoverArtService.GetEmbeddedCoverKey(t.AlbumArtist != string.Empty ? t.AlbumArtist : t.Artist, t.Album, t.Id, bytes);   // meme cle que le scan
+                    string path = Path.Combine(coverDir, key + ".jpg");
+                    if (!System.IO.File.Exists(path)) System.IO.File.WriteAllBytes(path, bytes);
+                    result[t.Id] = path;
+                }
+                catch { /* fichier illisible : pas de cover pour ce son */ }
+            }
+        });
+        if (result.Count == 0) return result;
+
+        using var conn = new Microsoft.Data.Sqlite.SqliteConnection(_connectionString);
+        await conn.OpenAsync();
+        using var tx = conn.BeginTransaction();
+        var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "UPDATE Tracks SET CoverArtPath=$path WHERE Id=$id";
+        var pId = cmd.Parameters.Add("$id", Microsoft.Data.Sqlite.SqliteType.Text);
+        var pPath = cmd.Parameters.Add("$path", Microsoft.Data.Sqlite.SqliteType.Text);
+        foreach (var kv in result)
+        {
+            pId.Value = kv.Key;
+            pPath.Value = kv.Value;
+            await cmd.ExecuteNonQueryAsync();
+        }
+        await tx.CommitAsync();
+        return result;
+    }
 public async Task InitializeAsync()
     {
         using var conn = new SqliteConnection(_connectionString);
@@ -1999,6 +2172,10 @@ public async Task InitializeAsync()
             CREATE TABLE IF NOT EXISTS Playlists (
                 Id TEXT PRIMARY KEY,
                 Name TEXT, TrackIdsJson TEXT, CoverImagePath TEXT, DateCreated TEXT, DateModified TEXT
+            );
+            CREATE TABLE IF NOT EXISTS RemovedTracks (
+                FilePath TEXT PRIMARY KEY COLLATE NOCASE,
+                Id TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_tracks_path ON Tracks(FilePath);
             """;
@@ -2055,13 +2232,62 @@ public async Task InitializeAsync()
         catch { /* best effort */ }
     }
 
-        public async Task ClearVisuallyModifiedTagsAsync()
+    /// <summary>
+    /// Annule les tags modifies seulement dans l'app (base de donnees) : pour chaque son dont le titre / artiste / album / artiste de l'album / genre / annee / piste
+    /// differe de ceux du FICHIER, remet ceux du fichier. Les fichiers ne sont jamais modifies, et les sons deja identiques a leur fichier ne sont pas touches.
+    /// Renvoie les sons restaures (Id de la base + tags du fichier) pour mettre a jour l'affichage.
+    /// </summary>
+    public async Task<List<Track>> RestoreOriginalTagsAsync(Func<string, Track?> readFromFile)
     {
+        var tracks = await LoadAllTracksAsync();
+        var changed = new List<Track>();
+        await Task.Run(() =>
+        {
+            foreach (var t in tracks)
+            {
+                try
+                {
+                    if (string.IsNullOrEmpty(t.FilePath) || !System.IO.File.Exists(t.FilePath)) continue;
+                    var f = readFromFile(t.FilePath);
+                    if (f == null) continue;
+                    if (t.Title == f.Title && t.Artist == f.Artist && t.Album == f.Album && t.AlbumArtist == f.AlbumArtist
+                        && t.Genre == f.Genre && t.Year == f.Year && t.TrackNumber == f.TrackNumber) continue;   // deja les tags du fichier
+                    f.Id = t.Id;
+                    changed.Add(f);
+                }
+                catch { /* fichier illisible : on ne touche pas a ce son */ }
+            }
+        });
+        if (changed.Count == 0) return changed;
+
         using var conn = new Microsoft.Data.Sqlite.SqliteConnection(_connectionString);
         await conn.OpenAsync();
+        using var tx = conn.BeginTransaction();
         var cmd = conn.CreateCommand();
-        cmd.CommandText = "UPDATE Tracks SET Title = NULL, Artist = NULL, Album = NULL, AlbumArtist = NULL, Genre = NULL, Year = NULL, TrackNumber = NULL";
-        await cmd.ExecuteNonQueryAsync();
+        cmd.Transaction = tx;
+        cmd.CommandText = "UPDATE Tracks SET Title=$title, Artist=$artist, Album=$album, AlbumArtist=$albumArtist, Genre=$genre, Year=$year, TrackNumber=$trackNum WHERE Id=$id";
+        var pId = cmd.Parameters.Add("$id", Microsoft.Data.Sqlite.SqliteType.Text);
+        var pTitle = cmd.Parameters.Add("$title", Microsoft.Data.Sqlite.SqliteType.Text);
+        var pArtist = cmd.Parameters.Add("$artist", Microsoft.Data.Sqlite.SqliteType.Text);
+        var pAlbum = cmd.Parameters.Add("$album", Microsoft.Data.Sqlite.SqliteType.Text);
+        var pAlbumArtist = cmd.Parameters.Add("$albumArtist", Microsoft.Data.Sqlite.SqliteType.Text);
+        var pGenre = cmd.Parameters.Add("$genre", Microsoft.Data.Sqlite.SqliteType.Text);
+        var pYear = cmd.Parameters.Add("$year", Microsoft.Data.Sqlite.SqliteType.Integer);
+        var pTrack = cmd.Parameters.Add("$trackNum", Microsoft.Data.Sqlite.SqliteType.Integer);
+        foreach (var f in changed)
+        {
+            pId.Value = f.Id;
+            pTitle.Value = f.Title ?? "";
+            pArtist.Value = f.Artist ?? "";
+            pAlbum.Value = f.Album ?? "";
+            pAlbumArtist.Value = f.AlbumArtist ?? "";
+            pGenre.Value = f.Genre ?? "";
+            pYear.Value = f.Year;
+            pTrack.Value = f.TrackNumber;
+            await cmd.ExecuteNonQueryAsync();
+        }
+        await tx.CommitAsync();
+        return changed;
     }
     
     public async Task ClearAllDataAsync()
@@ -2117,11 +2343,44 @@ public async Task ClearAnalysisAsync()
         return tracks;
     }
 
+    /// <summary>Un meme fichier garde le meme Id : celui de sa ligne existante, sinon celui qu'il avait avant d'etre retire de la base
+    /// (son fichier avait disparu). Les playlists referencent les sons par Id : sans ca, un son dont le fichier revient recevait un nouvel Id
+    /// et sortait de ses playlists. Met a jour track.Id AVANT l'enregistrement, donc avant que l'objet n'entre dans la bibliotheque en memoire.</summary>
+    private static async Task ReuseKnownIdAsync(SqliteConnection conn, SqliteTransaction? tx, Track track)
+    {
+        if (string.IsNullOrEmpty(track.FilePath)) return;
+
+        using var find = conn.CreateCommand();
+        if (tx != null) find.Transaction = tx;
+        find.CommandText = "SELECT Id FROM Tracks WHERE FilePath = $p";
+        find.Parameters.AddWithValue("$p", track.FilePath);
+        if (await find.ExecuteScalarAsync() is string existingId)
+        {
+            if (existingId.Length > 0) track.Id = existingId;
+            return;
+        }
+
+        using var old = conn.CreateCommand();
+        if (tx != null) old.Transaction = tx;
+        old.CommandText = "SELECT Id FROM RemovedTracks WHERE FilePath = $p";
+        old.Parameters.AddWithValue("$p", track.FilePath);
+        if (await old.ExecuteScalarAsync() is string removedId && removedId.Length > 0)
+        {
+            track.Id = removedId;
+            using var del = conn.CreateCommand();
+            if (tx != null) del.Transaction = tx;
+            del.CommandText = "DELETE FROM RemovedTracks WHERE FilePath = $p";
+            del.Parameters.AddWithValue("$p", track.FilePath);
+            await del.ExecuteNonQueryAsync();
+        }
+    }
+
     public async Task UpsertTrackAsync(Track track)
     {
         if (track.IsExternal) return;   // son ouvert depuis Windows : jamais ajoute a la bibliotheque
         using var conn = new SqliteConnection(_connectionString);
         await conn.OpenAsync();
+        await ReuseKnownIdAsync(conn, null, track);
         var cmd = conn.CreateCommand();
         cmd.CommandText = """
             INSERT INTO Tracks (Id, FilePath, Title, Artist, Album, AlbumArtist, DurationTicks,
@@ -2203,6 +2462,7 @@ public async Task ClearAnalysisAsync()
 
         foreach (var track in tracks)
         {
+            await ReuseKnownIdAsync(conn, (SqliteTransaction)tx, track);
             pId.Value = track.Id;
             pPath.Value = track.FilePath;
             pTitle.Value = track.Title ?? (object)DBNull.Value;
@@ -2252,6 +2512,20 @@ public async Task ClearAnalysisAsync()
         await cmd.ExecuteNonQueryAsync();
     }
 
+    /// <summary>Enregistre les paroles d'un son (UpdateTrackAsync ne les ecrit pas) : elles sont relues au prochain lancement de l'app.</summary>
+    public async Task UpdateLyricsAsync(Track track)
+    {
+        if (track.IsExternal) return;
+        using var conn = new SqliteConnection(_connectionString);
+        await conn.OpenAsync();
+        var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE Tracks SET Lyrics=$lyrics, LyricsSynced=$synced WHERE Id=$id";
+        cmd.Parameters.AddWithValue("$id",     track.Id);
+        cmd.Parameters.AddWithValue("$lyrics", (object?)track.Lyrics ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$synced", track.LyricsSynced ? 1 : 0);
+        await cmd.ExecuteNonQueryAsync();
+    }
+
     public async Task<HashSet<string>> GetCachedFilePathsAsync()
     {
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -2279,7 +2553,8 @@ public async Task ClearAnalysisAsync()
         using var conn = new SqliteConnection(_connectionString);
         await conn.OpenAsync();
         var cmd = conn.CreateCommand();
-        cmd.CommandText = "DELETE FROM Tracks WHERE FilePath = $path";
+        // On garde l'Id du son (fichier disparu) : s'il revient, il retrouve ses playlists (voir ReuseKnownIdAsync).
+        cmd.CommandText = "INSERT OR REPLACE INTO RemovedTracks (FilePath, Id) SELECT FilePath, Id FROM Tracks WHERE FilePath = $path; DELETE FROM Tracks WHERE FilePath = $path;";
         cmd.Parameters.AddWithValue("$path", filePath);
         await cmd.ExecuteNonQueryAsync();
     }
@@ -2293,7 +2568,8 @@ public async Task ClearAnalysisAsync()
         using var tx = await conn.BeginTransactionAsync();
         var cmd = conn.CreateCommand();
         cmd.Transaction = (SqliteTransaction)tx;
-        cmd.CommandText = "DELETE FROM Tracks WHERE FilePath = $path";
+        // On garde l'Id des sons dont le fichier a disparu : s'ils reviennent, ils retrouvent leurs playlists (voir ReuseKnownIdAsync).
+        cmd.CommandText = "INSERT OR REPLACE INTO RemovedTracks (FilePath, Id) SELECT FilePath, Id FROM Tracks WHERE FilePath = $path; DELETE FROM Tracks WHERE FilePath = $path;";
         var p = cmd.Parameters.Add("$path", SqliteType.Text);
         foreach (var path in list)
         {
@@ -2511,6 +2787,53 @@ public class SafeStreamMediaFoundationReader : NAudio.Wave.StreamMediaFoundation
 
 public static class SafeAudioReader
 {
+    /// <summary>
+    /// Decode un fichier avec ffmpeg (decodeur AAC tolerant) vers un WAV temporaire, supprime a la fermeture du lecteur.
+    /// Sert de repli quand Media Foundation ouvre le fichier mais le decode en silence ou echoue. Renvoie null si ffmpeg echoue.
+    /// </summary>
+    public static async Task<NAudio.Wave.WaveStream?> CreateViaFfmpegAsync(string filePath, Action<string>? onProgress = null)
+    {
+        string tempWav = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".wav");
+        try
+        {
+            await DownloadService.EnsureBinariesAsync(onProgress);
+            bool ok = await Task.Run(() =>
+            {
+                try
+                {
+                    using var process = new System.Diagnostics.Process();
+                    string localFfmpeg = Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe");
+                    process.StartInfo.FileName = System.IO.File.Exists(localFfmpeg) ? localFfmpeg : "ffmpeg";
+                    process.StartInfo.Arguments = $"-y -nostdin -loglevel error -i \"{filePath}\" -vn -acodec pcm_s16le -ar 44100 -ac 2 \"{tempWav}\"";
+                    process.StartInfo.UseShellExecute = false;
+                    process.StartInfo.CreateNoWindow = true;
+                    process.StartInfo.RedirectStandardError = true;
+                    process.Start();
+                    var errTask = process.StandardError.ReadToEndAsync();
+                    if (!process.WaitForExit(120000))
+                    {
+                        try { process.Kill(true); } catch { }
+                        return false;
+                    }
+                    errTask.Wait(2000);
+                    return process.ExitCode == 0 && System.IO.File.Exists(tempWav);
+                }
+                catch { return false; }
+            });
+            if (!ok)
+            {
+                try { System.IO.File.Delete(tempWav); } catch { }
+                return null;
+            }
+            return new SafeWaveFileReader(tempWav, tempWav);
+        }
+        catch
+        {
+            try { System.IO.File.Delete(tempWav); } catch { }
+            return null;
+        }
+    }
+
     public static NAudio.Wave.WaveStream Create(string filePath)
     {
         string resolvedExt = Path.GetExtension(LibraryScannerService.ResolveRealExtension(filePath)).ToLowerInvariant();
@@ -2679,8 +3002,26 @@ public class AudioEngineService : IDisposable
     public float CurrentRmsLevel => DjActive ? _djEngine!.RmsLevel : (_rmsCapture?.CurrentRms ?? 0f);
     public float CurrentBassLevel => DjActive ? _djEngine!.BassLevel : (_rmsCapture?.CurrentBass ?? 0f);
 
+    /// <summary>Derniers echantillons mono (SpectrumAnalyzer.FftSize) du flux en cours, pour l'equalizer visuel.</summary>
+    public void CopyRecentMono(float[] dest, out int sampleRate)
+    {
+        var cap = DjActive ? _djEngine!.RmsCapture : _rmsCapture;
+        if (cap == null)
+        {
+            Array.Clear(dest);
+            sampleRate = 44100;
+            return;
+        }
+        sampleRate = cap.SampleRate;
+        // Retard de la sortie : tampon WASAPI moins une periode (~10 ms) ; le mode exclusif garde son tampon de 100 ms.
+        int lagMs = (IsExclusiveMode ? 100 : AudioOutputConfig.SharedLatencyMs) - 10;
+        cap.CopyRecentMono(dest, (int)((long)lagMs * sampleRate / 1000));
+    }
+
     public bool          IsExclusiveMode  { get; private set; }
-    public PlaybackState State            => DjActive ? _djEngine!.State : (_output?.PlaybackState ?? PlaybackState.Stopped);
+    public PlaybackState State            => DjActive ? _djEngine!.State
+        : _isOpening ? (_pauseWhileOpening ? PlaybackState.Paused : PlaybackState.Playing)
+        : (_output?.PlaybackState ?? PlaybackState.Stopped);
     public TimeSpan      CurrentPosition  => DjActive ? _djEngine!.CurrentPosition : (_fileReader?.CurrentTime ?? _opusReader?.CurrentTime ?? TimeSpan.Zero);
     public TimeSpan      TotalDuration    => DjActive ? _djEngine!.TotalDuration : (_fileReader?.TotalTime   ?? _opusReader?.TotalTime   ?? TimeSpan.Zero);
     public Track?        CurrentTrack     { get; private set; }
@@ -2689,6 +3030,10 @@ public class AudioEngineService : IDisposable
     private double _normalizationGainDb = 0;
 
     private readonly SemaphoreSlim _playLock = new(1, 1);
+    // Preparation de la sortie audio en arriere-plan (voir PlayAsync) : l'interface reste utilisable pendant ce temps.
+    private volatile bool _isOpening;
+    private volatile bool _pauseWhileOpening;   // pause demandee (ou reprise "en pause") avant que la sortie soit prete
+    private int _stopGeneration;                // augmente a chaque arret : une preparation depassee est abandonnee
     // Compteur de demandes de lecture : si l'utilisateur enchaîne les sons, les demandes
     // devenues obsolètes (dépassées par une plus récente) sont ignorées au lieu d'être toutes exécutées.
     private int _playRequestCounter;
@@ -2804,6 +3149,34 @@ public class AudioEngineService : IDisposable
 
             if (sampleProvider == null) { var msg2 = Resona.Models.Strings.Current.IsFr ? $"Impossible de créer un lecteur.\nFichier : {track.FilePath}" : $"Cannot create audio reader.\nFile : {track.FilePath}"; throw new InvalidOperationException(msg2); }
 
+#if DEBUG
+            LogService.Write("Playback", $"Lecture : {Path.GetFileName(track.FilePath)} | {sampleProvider.WaveFormat.SampleRate} Hz, {sampleProvider.WaveFormat.Channels} canaux, {sampleProvider.WaveFormat.Encoding} | duree {TotalDuration.TotalSeconds:0.0} s | gain norm {_normalizationGainDb:0.0} dB | volume {_userVolume:0.00} | soiree={App.Settings.Current.PartyModeEnabled} silences={App.Settings.Current.SkipSilenceEnabled} egaliseur={App.Settings.Current.EqualizerEnabled} exclusif={preferExclusive}");
+#endif
+
+            // Certains fichiers AAC/M4A (typiquement issus de YouTube) s'ouvrent normalement avec Media Foundation mais sont decodes en
+            // silence complet, ou font echouer la lecture des le debut : le son est alors muet alors que le fichier est valide (il passe
+            // sur d'autres lecteurs). On le detecte par une courte lecture d'essai, puis on decode le fichier avec ffmpeg a la place.
+            if (_opusReader == null && _fileReader != null && (resolvedExt is ".m4a" or ".aac" or ".mp4" or ".m4b"))
+            {
+                var probeReader = _fileReader;
+                var probeProvider = sampleProvider;
+                bool decoderBroken = await Task.Run(() => DecoderLooksBroken(probeReader, probeProvider));
+#if DEBUG
+                LogService.Write("Playback", "Test decodeur : " + (decoderBroken ? "echec ou silence" : "ok"));
+#endif
+                if (decoderBroken)
+                {
+                    LogService.Write("Playback", $"Decodage Media Foundation muet ou en erreur, repli sur ffmpeg : {Path.GetFileName(track.FilePath)}");
+                    var ffmpegReader = await SafeAudioReader.CreateViaFfmpegAsync(track.FilePath, onDownloadProgress);
+                    if (ffmpegReader != null)
+                    {
+                        try { probeReader.Dispose(); } catch { }
+                        _fileReader = ffmpegReader;
+                        sampleProvider = ffmpegReader.ToSampleProvider();
+                    }
+                }
+            }
+
             // Option "Ignorer les silences au debut et a la fin" : on mesure l'instant du dernier son audible AVANT de se replacer
             // au debut (ou a startAt), puis on enveloppe le flux dans SilenceTrimSampleProvider.
             _silenceTrimmer = null;
@@ -2849,7 +3222,7 @@ public class AudioEngineService : IDisposable
                 for (int i = 0; i < bands.Length && i < 10; i++)
                     _equalizer.SetBand(i, (float)bands[i]);
             }
-            _finalProvider  = new SafetyLimiterSampleProvider(_equalizer);
+            _finalProvider  = new SafetyLimiterSampleProvider(new CrossfeedSampleProvider(_equalizer));
 
             await wasapiTask;
 
@@ -2860,7 +3233,8 @@ public class AudioEngineService : IDisposable
                 {
                     using var enumerator = new MMDeviceEnumerator();
                     var device = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-                    _output = new WasapiOut(AudioClientShareMode.Shared, true, 100);
+                    _currentDeviceId = device.ID;
+                    _output = new WasapiOut(device, AudioClientShareMode.Shared, true, AudioOutputConfig.SharedLatencyMs);
                     output = _output;
                 }
                 catch (Exception ex)
@@ -2876,11 +3250,39 @@ public class AudioEngineService : IDisposable
                 throw new InvalidOperationException("Initialisation échouée.");
             }
 
+            // output.Init peut prendre un moment : il est fait hors du fil de l'interface. Pendant ce temps la sortie n'est pas publiee
+            // dans _output, pour qu'un Stop() ne la libere pas en pleine initialisation.
+            var provider = _finalProvider;
+            int stopGeneration = Volatile.Read(ref _stopGeneration);
+            _output = null;
+            _pauseWhileOpening = startPaused;
+            _isOpening = true;
             try
             {
-                output.Init(_finalProvider);
+                await Task.Run(() => output.Init(provider));
+            }
+            catch (Exception ex)
+            {
+                try { output.Dispose(); } catch { }
+                Stop();
+                throw new InvalidOperationException("Le lecteur audio n'a pas pu démarrer.", ex);
+            }
+
+            // Arret demande pendant la preparation : cette sortie ne doit pas demarrer.
+            if (stopGeneration != Volatile.Read(ref _stopGeneration))
+            {
+                try { output.Dispose(); } catch { }
+                return;
+            }
+
+            _output = output;
+            bool openPaused = _pauseWhileOpening;
+            _isOpening = false;
+
+            try
+            {
                 HookPlaybackStopped(output);
-                if (startPaused)
+                if (openPaused)
                 {
                     // Reprise "en pause" : flux demarre a volume nul puis mis aussitot en pause (rien d'audible), volume restaure ensuite.
                     var pausedVolume = _volumeProvider;
@@ -2915,7 +3317,43 @@ public class AudioEngineService : IDisposable
         }
     }
 
-    private static TimeSpan? ScanAudibleEnd(string path, TimeSpan knownDuration)
+    /// <summary>
+    /// Lecture d'essai d'un fichier AAC/M4A ouvert avec Media Foundation : renvoie vrai si le decodeur echoue ou ne produit que du
+    /// silence parfait sur les premieres secondes (cas de certains fichiers valides, ex. issus de YouTube, qui restent muets).
+    /// Le lecteur est replace au debut a la fin de l'essai.
+    /// </summary>
+    internal static bool DecoderLooksBroken(NAudio.Wave.WaveStream reader, ISampleProvider provider)
+    {
+        try
+        {
+            int channels = Math.Max(1, provider.WaveFormat.Channels);
+            int rate = Math.Max(1, provider.WaveFormat.SampleRate);
+            var buffer = new float[Math.Max(channels, rate * channels / 2)];   // ~0,5 s par lecture
+            long budget = (long)rate * channels * 8;                            // on examine au plus ~8 s
+            long totalRead = 0;
+            bool audible = false;
+            while (totalRead < budget && !audible)
+            {
+                int read = provider.Read(buffer, 0, buffer.Length);
+                if (read <= 0) break;
+                totalRead += read;
+                for (int i = 0; i < read; i++)
+                {
+                    if (buffer[i] != 0f) { audible = true; break; }
+                }
+            }
+            reader.CurrentTime = TimeSpan.Zero;
+            if (totalRead == 0) return reader.TotalTime > TimeSpan.FromSeconds(1);
+            return !audible;
+        }
+        catch
+        {
+            try { reader.CurrentTime = TimeSpan.Zero; } catch { }
+            return true;
+        }
+    }
+
+    internal static TimeSpan? ScanAudibleEnd(string path, TimeSpan knownDuration)
     {
         try
         {
@@ -2998,9 +3436,31 @@ public class AudioEngineService : IDisposable
         if (error != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
     }
 
+    // Chemins en cours de suppression : on n'y rouvre plus de lecteur de prechauffage (sinon un survol les reverrouille).
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _releasedPaths = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Libere tous les handles que le moteur audio garde sur ce fichier en dehors de la lecture : le lecteur de prechauffage ouvert
+    /// au survol de la ligne (AudioFileReader / OpusSampleProvider, sans FileShare.Delete) empechait File.Delete de reussir.
+    /// </summary>
+    public void ReleaseFile(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+        _releasedPaths[path] = 0;
+        if (SamePath(_prewarmPath, path)) DiscardPrewarmLocked();
+    }
+
+    /// <summary>Le fichier peut de nouveau etre prechauffe (suppression terminee ou echouee).</summary>
+    public void UnreleaseFile(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+        _releasedPaths.TryRemove(path, out _);
+    }
+
     public void PrewarmOpus(string path, TimeSpan duration = default)
     {
         if (string.IsNullOrEmpty(path)) return;
+        if (_releasedPaths.ContainsKey(path)) return;
 
         if ((DateTime.UtcNow - _lastPrewarmUtc).TotalMilliseconds < PrewarmDebounceMs) return;
         if (path == _prewarmPath) return;
@@ -3107,7 +3567,15 @@ public class AudioEngineService : IDisposable
         if (task == null) return;
         _ = task.ContinueWith(t =>
         {
-            try { if (t.Result is IDisposable d) d.Dispose(); } catch { }
+            // PrewarmedReader est un record (pas IDisposable) : il faut fermer explicitement ses lecteurs, sinon le fichier reste ouvert
+            // (sans FileShare.Delete) jusqu'au passage du GC et la suppression du fichier echoue.
+            try
+            {
+                var r = t.Result;
+                try { r?.FileReader?.Dispose(); } catch { }
+                try { r?.OpusReader?.Dispose(); } catch { }
+            }
+            catch { }
         }, TaskScheduler.Default);
     }
 
@@ -3140,7 +3608,10 @@ public class AudioEngineService : IDisposable
         public void OnDefaultDeviceChanged(DataFlow flow, Role role, string defaultDeviceId)
         {
             if (flow == DataFlow.Render && (role == Role.Multimedia || role == Role.Console))
+            {
+                LogService.Write("AudioEngine", $"Peripherique par defaut change (role {role}) : {defaultDeviceId}");
                 _owner.ScheduleDeviceRebuild(force: false);
+            }
         }
         public void OnPropertyValueChanged(string pwstrDeviceId, PropertyKey key) { }
     }
@@ -3154,8 +3625,9 @@ public class AudioEngineService : IDisposable
             _deviceClient  = new DeviceChangeClient(this);
             _deviceWatcher.RegisterEndpointNotificationCallback(_deviceClient);
         }
-        catch
+        catch (Exception ex)
         {
+            LogService.Write("AudioEngine", ex, "Suivi du peripherique de sortie : enregistrement impossible");
             _deviceWatcher = null;
             _deviceClient  = null;
         }
@@ -3220,6 +3692,7 @@ public class AudioEngineService : IDisposable
             }
             catch { }
             if (!force && newId != null && newId == _currentDeviceId) return;
+            LogService.Write("AudioEngine", $"Changement de peripherique de sortie : {_currentDeviceId} -> {newId} (force={force})");
 
             var  state        = oldOut.PlaybackState;
             bool wasExclusive = IsExclusiveMode;
@@ -3286,7 +3759,7 @@ public class AudioEngineService : IDisposable
 
             _output?.Dispose();
             // Peripherique explicite (et non le constructeur sans peripherique) : on est sur d'ouvrir le defaut ACTUEL.
-            _output         = new WasapiOut(device, AudioClientShareMode.Shared, true, 100);
+            _output         = new WasapiOut(device, AudioClientShareMode.Shared, true, AudioOutputConfig.SharedLatencyMs);
             IsExclusiveMode = false;
         });
     }
@@ -3332,17 +3805,20 @@ public class AudioEngineService : IDisposable
     {
         _equalizer?.SetEnabled(enabled);
         _djEngine?.SetEqualizerEnabled(enabled);
+        try { Resona.Social.ListenService.Instance.SetEqualizerEnabled(enabled); } catch { }
     }
 
     public void SetEqualizerBand(int index, float gainDb)
     {
         _equalizer?.SetBand(index, gainDb);
         _djEngine?.SetEqualizerBand(index, gainDb);
+        try { Resona.Social.ListenService.Instance.SetEqualizerBand(index, gainDb); } catch { }
     }
 
     public void Pause()
     {
         if (DjActive) { _djEngine!.Pause(); return; }
+        if (_isOpening) { _pauseWhileOpening = true; return; }
         if (_output == null || _volumeProvider == null || _output.PlaybackState != PlaybackState.Playing) return;
         
         if (!App.Settings.Current.EnableCrossfade)
@@ -3365,6 +3841,7 @@ public class AudioEngineService : IDisposable
     public void Resume()
     {
         if (DjActive) { _djEngine!.Resume(); return; }
+        if (_isOpening) { _pauseWhileOpening = false; return; }
         if (_output == null || _volumeProvider == null) return;
         
         if (!App.Settings.Current.EnableCrossfade)
@@ -3427,6 +3904,8 @@ public class AudioEngineService : IDisposable
 
     private void StopBase()
     {
+        Interlocked.Increment(ref _stopGeneration);
+        _isOpening = false;
         _output?.Stop();
         _output?.Dispose();
         _output = null;
@@ -3447,7 +3926,7 @@ public class AudioEngineService : IDisposable
     private System.Threading.Timer? _fadeTimer;
     private float _fadeStartVolume;
     private int _fadeStepsRemaining;
-    private const int FadeTotalSteps = 20;
+    private const int FadeTotalSteps = 50;
 
     public bool IsFadingOut { get; private set; }
 
@@ -3472,7 +3951,10 @@ public class AudioEngineService : IDisposable
             }
             if (_volumeProvider != null)
             {
-                _volumeProvider.Volume = _fadeStartVolume * ((float)_fadeStepsRemaining / FadeTotalSteps);
+                // Courbe quadratique : l'oreille percoit le volume de facon logarithmique, une baisse lineaire donne l'impression que le son
+                // disparait d'un coup a la fin. En elevant au carre, la fin du fondu s'adoucit progressivement jusqu'au silence.
+                float fadeK = (float)_fadeStepsRemaining / FadeTotalSteps;
+                _volumeProvider.Volume = _fadeStartVolume * fadeK * fadeK;
             }
         }, null, interval, interval);
     }
@@ -3500,11 +3982,12 @@ public class AudioEngineService : IDisposable
         
         System.Threading.Tasks.Task.Run(async () => {
             int steps = 20;
-            int delay = durationMs / steps;
+            steps = Math.Max(steps, durationMs / 20);   // un pas toutes les ~20 ms : fondu plus fin
+            int delay = Math.Max(1, durationMs / steps);
             float startVol = oldVol.Volume;
             for(int i=0; i<steps; i++) {
                 await System.Threading.Tasks.Task.Delay(delay);
-                try { oldVol.Volume = startVol * (1f - (i + 1f)/steps); } catch { }
+                try { float k = 1f - (i + 1f) / steps; oldVol.Volume = startVol * k * k; } catch { }   // courbe quadratique (voir StartFadeOut)
             }
             try { oldOut.Stop(); } catch { }
             try { oldOut.Dispose(); } catch { }
@@ -3610,7 +4093,7 @@ public class OpusSampleProvider : ISampleProvider, IDisposable
         _fs?.Dispose();
         _fs     = new FileStream(_filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536);
         var dec = OpusCodecFactory.CreateDecoder(OpusSampleRate, OpusChannels);
-        _stream = new OpusOggReadStream(dec, _fs);
+        _stream = new OpusOggReadStream(dec, OggHeaderSlimStream.Wrap(_fs));
         ResetRingLocked();
         _currentTime = TimeSpan.Zero;
 
@@ -3693,8 +4176,29 @@ public class RmsCaptureSampleProvider : ISampleProvider
     public float      CurrentBass { get; private set; }
 
     private float _lowPassState;
+    // Lectures echouees consecutives (COMException) : au-dela d'un seuil on termine le flux au lieu de jouer du silence indefiniment.
+    private int   _comFailures;
     private float _alpha;
     private int   _lastSampleRate;
+
+    // Anneau des derniers echantillons (mono) pour l'analyse de spectre de l'equalizer visuel. Ecrit par le thread audio,
+    // lu par le thread UI : une lecture "dechiree" est sans consequence (affichage uniquement).
+    private const int RingSize = SpectrumAnalyzer.FftSize * 4;   // ~370 ms : de quoi compenser le tampon de sortie (voir AudioOutputConfig)
+    private readonly float[] _ring = new float[RingSize];
+    private int _ringPos;
+
+    public int SampleRate => WaveFormat?.SampleRate ?? 44100;
+
+    /// <summary>Copie SpectrumAnalyzer.FftSize echantillons mono dans l'ordre chronologique, en s'arretant lagFrames avant le plus recent
+    /// (les echantillons lus ici sont joues avec le retard du tampon de sortie : on decale l'affichage pour rester synchrone avec le son).</summary>
+    public void CopyRecentMono(float[] dest, int lagFrames = 0)
+    {
+        int pos = System.Threading.Volatile.Read(ref _ringPos);
+        int n = Math.Min(SpectrumAnalyzer.FftSize, dest.Length);
+        lagFrames = Math.Clamp(lagFrames, 0, RingSize - n);
+        int start = pos - lagFrames - n;
+        for (int i = 0; i < n; i++) dest[i] = _ring[(start + i) & (RingSize - 1)];
+    }
 
     public RmsCaptureSampleProvider(ISampleProvider source)
     {
@@ -3717,12 +4221,16 @@ public class RmsCaptureSampleProvider : ISampleProvider
         try
         {
             read = _source.Read(buffer, offset, count);
+            _comFailures = 0;
         }
         catch (System.Runtime.InteropServices.COMException)
         {
             // Le décodeur sous-jacent peut refuser de lire après un seek en fin de flux
             // (durée déclarée vs durée réelle). On retourne un buffer silencieux plutôt
             // que de laisser l'exception remonter et faire planter la lecture.
+            // Garde-fou : si le decodeur echoue en boucle (fichier jamais lisible), on termine le flux apres quelques lectures
+            // au lieu de rester muet indefiniment.
+            if (++_comFailures > 40) return 0;
             Array.Clear(buffer, offset, count);
             CurrentRms = 0f;
             CurrentBass = 0f;
@@ -3748,6 +4256,17 @@ public class RmsCaptureSampleProvider : ISampleProvider
             _lowPassState = float.IsNaN(lp) || float.IsInfinity(lp) ? 0f : lp;
             CurrentRms = (float)Math.Sqrt(sum / read);
             CurrentBass = (float)Math.Sqrt(bassSum / read);
+
+            int ch = Math.Max(1, WaveFormat?.Channels ?? 2);
+            int ringPos = _ringPos;
+            for (int i = offset; i + ch <= offset + read; i += ch)
+            {
+                float m = 0f;
+                for (int c = 0; c < ch; c++) m += buffer[i + c];
+                _ring[ringPos] = m / ch;
+                ringPos = (ringPos + 1) & (RingSize - 1);
+            }
+            System.Threading.Volatile.Write(ref _ringPos, ringPos);
         }
         return read;
     }
@@ -3764,10 +4283,9 @@ public class NormalizationService
     private const double SilenceLufs        = -70.0;  // en dessous : quasi silence, rien a normaliser
 
     /// <summary>Gain (dB) a appliquer pour amener le son a TargetLufs sans depasser le plafond de vrai pic quand on le remonte.</summary>
-    private static double ComputeGainDb(double loudnessLufs, double truePeakDb, double maxGainSetting)
+    private static double ComputeGainDb(double loudnessLufs, double truePeakDb)
     {
         if (double.IsNaN(loudnessLufs) || double.IsInfinity(loudnessLufs) || loudnessLufs <= SilenceLufs) return 0.0;
-        double maxGain = Math.Max(maxGainSetting, PeakMaxGainDb);
         double gain = TargetLufs - loudnessLufs;
         if (gain > 0)
         {
@@ -3775,7 +4293,7 @@ public class NormalizationService
             double headroom = TruePeakCeilingDb - truePeakDb;
             gain = Math.Min(gain, Math.Max(0.0, headroom));
         }
-        return Math.Clamp(gain, -30.0, maxGain);
+        return Math.Clamp(gain, -30.0, PeakMaxGainDb);
     }
 
     // Analyses en cours, par fichier : si le meme son est demande deux fois (analyse de fond + lecture), on partage la meme analyse.
@@ -3792,8 +4310,6 @@ public class NormalizationService
 
     private double AnalyzeInternal(string filePath, bool highPriority)
     {
-        double maxGainSetting = App.Settings.Current.NormalizationMaxGain;
-
         // NB : les tags ReplayGain ne sont volontairement pas utilises : on mesure nous-memes pour que tous les sons soient comparables.
 
         if (DownloadService.IsFfmpegPresent)
@@ -3835,7 +4351,7 @@ public class NormalizationService
                                 : double.Parse(sP, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture);
                         }
                         // Pic d'echantillon (2x plus rapide que le vrai pic) + 0,5 dB de marge pour les pics inter-echantillons ; le limiteur de fin de chaine rattrape le reste.
-                        return ComputeGainDb(lufs, truePeak + 0.5, maxGainSetting);
+                        return ComputeGainDb(lufs, truePeak + 0.5);
                     }
                 }
             }
@@ -3882,7 +4398,7 @@ public class NormalizationService
             // Repli sans ffmpeg : mesure LUFS integree (BS.1770) + pic d'echantillon (+0,5 dB de marge pour les pics inter-echantillons).
             var (lufs, samplePeakDb) = LoudnessMeter.Measure(sampleProvider);
             if (double.IsNaN(lufs) || double.IsInfinity(lufs)) return 0.0;
-            return ComputeGainDb(lufs, samplePeakDb + 0.5, maxGainSetting);
+            return ComputeGainDb(lufs, samplePeakDb + 0.5);
         }
         finally { reader?.Dispose(); }
     }
@@ -4006,12 +4522,20 @@ internal static class LoudnessMeter
 }
 
 /// <summary>Filet de securite en fin de chaine : empeche tout depassement de 0 dBFS (donc la saturation / l'ecretage) dû au gain de
-/// normalisation ou a l'egaliseur. Attaque instantanee, relachement doux. Sans effet tant que le signal reste sous 0 dBFS.</summary>
+/// normalisation ou a l'egaliseur. Anticipation de 3 ms (le gain baisse AVANT l'arrivee d'un pic, sans coupure brusque), relachement doux. Sans effet tant que le signal reste sous 0 dBFS.</summary>
 public class SafetyLimiterSampleProvider : ISampleProvider
 {
+    // Anticipation : le signal est retarde de quelques ms pour que le gain ait deja commence a baisser quand un pic arrive.
+    // (Avant, l'attaque etait instantanee et sans anticipation : le saut de gain lui-meme produisait un craquement sur les depassements.)
+    private const double LookaheadSeconds = 0.003;
+
     private readonly ISampleProvider _source;
     private readonly int   _channels;
+    private readonly int   _look;          // anticipation, en frames
     private readonly float _releaseCoef;
+    private float[] _work;                 // [frames en attente | echantillons nouvellement lus]
+    private float[] _gain = Array.Empty<float>();
+    private int   _tailFrames;             // frames deja lues mais pas encore rendues (= anticipation)
     private float _env = 1f;
 
     public WaveFormat WaveFormat => _source.WaveFormat;
@@ -4020,37 +4544,83 @@ public class SafetyLimiterSampleProvider : ISampleProvider
     {
         _source   = source;
         _channels = Math.Max(1, source.WaveFormat.Channels);
-        _releaseCoef = (float)(1.0 - Math.Exp(-1.0 / (0.150 * source.WaveFormat.SampleRate)));   // relachement ~150 ms
+        int rate  = Math.Max(1, source.WaveFormat.SampleRate);
+        _look     = Math.Max(1, (int)(LookaheadSeconds * rate));
+        _releaseCoef = (float)(1.0 - Math.Exp(-1.0 / (0.150 * rate)));   // relachement ~150 ms
+        _work       = new float[_look * _channels];   // demarre avec _look frames de silence
+        _tailFrames = _look;
     }
 
     public int Read(float[] buffer, int offset, int count)
     {
-        int read = _source.Read(buffer, offset, count);
-        for (int i = 0; i + _channels <= read; i += _channels)
+        int ch = _channels;
+        int wantFrames = count / ch;
+        if (wantFrames <= 0) return 0;
+
+        int tailSamples = _tailFrames * ch;
+        if (_work.Length < tailSamples + wantFrames * ch) Array.Resize(ref _work, tailSamples + wantFrames * ch);
+
+        int read = _source.Read(_work, tailSamples, wantFrames * ch);
+        int newFrames = read > 0 ? read / ch : 0;
+        int totalFrames = _tailFrames + newFrames;
+        // Lecture normale : on rend autant de frames qu'on en a lu (l'anticipation reste en attente). Fin du flux : on vide ce qui reste.
+        int outFrames = newFrames > 0 ? newFrames : Math.Min(wantFrames, _tailFrames);
+        if (outFrames <= 0) return 0;
+
+        if (_gain.Length < totalFrames) _gain = new float[totalFrames];
+
+        // Gain maximal admissible pour chaque frame (1 = rien a faire).
+        for (int f = 0; f < totalFrames; f++)
         {
             float peak = 0f;
-            for (int c = 0; c < _channels; c++)
+            int bi = f * ch;
+            for (int c = 0; c < ch; c++)
             {
-                float a = Math.Abs(buffer[offset + i + c]);
+                float a = Math.Abs(_work[bi + c]);
                 if (a > peak) peak = a;
             }
+            _gain[f] = peak > 1f ? 1f / peak : 1f;
+        }
 
-            float needed = peak > 1f ? 1f / peak : 1f;
-            if (needed < _env) _env = needed;                         // attaque instantanee
-            else               _env += (needed - _env) * _releaseCoef; // relachement progressif
+        // Passe arriere : le gain ne peut pas baisser plus vite que 1/_look par frame, donc il commence a descendre
+        // jusqu'a _look frames AVANT le pic.
+        float slope = 1f / _look;
+        for (int f = totalFrames - 2; f >= 0; f--)
+        {
+            float lim = _gain[f + 1] + slope;
+            if (lim < _gain[f]) _gain[f] = lim;
+        }
+
+        // Passe avant : baisse immediate (deja progressive grace a l'anticipation), remontee douce.
+        for (int f = 0; f < outFrames; f++)
+        {
+            float g = _gain[f];
+            if (g < _env) _env = g;
+            else          _env += (g - _env) * _releaseCoef;
             if (_env > 0.9999f) _env = 1f;
 
-            if (_env < 1f)
+            int bi = f * ch;
+            for (int c = 0; c < ch; c++)
             {
-                for (int c = 0; c < _channels; c++)
-                {
-                    float v = buffer[offset + i + c] * _env;
-                    buffer[offset + i + c] = v > 1f ? 1f : (v < -1f ? -1f : v);
-                }
+                float v = _work[bi + c] * _env;
+                v = v > 1f ? 1f : (v < -1f ? -1f : v);
+                buffer[offset + bi + c] = float.IsNaN(v) ? 0f : v;
             }
         }
-        return read;
+
+        int remaining = totalFrames - outFrames;
+        if (remaining > 0) Array.Copy(_work, outFrames * ch, _work, 0, remaining * ch);
+        _tailFrames = remaining;
+        return outFrames * ch;
     }
+}
+
+/// <summary>Taille du tampon de sortie WASAPI en mode partage (ms), commune aux moteurs normal et DJ. Plus il est grand, moins un hoquet
+/// ponctuel (changement de son, analyse en arriere-plan) risque de vider le tampon et de provoquer un craquement ; en contrepartie le volume
+/// et la pause agissent avec ce delai. Le mode exclusif garde son tampon propre (100 ms).</summary>
+public static class AudioOutputConfig
+{
+    public const int SharedLatencyMs = 100;
 }
 
 public class PlayStatsService
@@ -4438,7 +5008,7 @@ public class DownloadService
     /// <summary>Liste les sons d'une playlist (titres, durees, liens) sans les telecharger.</summary>
     public static async Task<YtPlaylistInfo> ListPlaylistAsync(string url, CancellationToken ct = default)
     {
-        string safe = url.Trim().Replace("\"", "");
+        string safe = NormalizeUrl(url);   // URL http(s) validee : aucun guillemet possible (voir NormalizeUrl)
         var lines = await RunYtDlpLinesAsync(
             "--flat-playlist --yes-playlist --print \"%(playlist_title)s|||%(playlist_index)s|||%(title)s|||%(duration_string)s|||%(webpage_url)s|||%(url)s\" \"" + safe + "\"", ct);
 
@@ -4535,6 +5105,32 @@ public class DownloadService
 
     private static string BuildArguments(string url, DownloadOptions opts)
     {
+        // L'URL est inseree entre guillemets dans la ligne de commande de yt-dlp : on la valide et on la normalise d'abord.
+        return BuildArgumentsCore(NormalizeUrl(url), opts);
+    }
+
+    /// <summary>
+    /// Securite : l'URL (collee par l'utilisateur, ou venue d'une playlist) finit dans la ligne de commande de yt-dlp.
+    /// Un guillemet dedans permettrait de sortir des guillemets et d'ajouter des options (ex. --exec = lancer une commande).
+    /// On n'accepte donc que des URL http(s) valides, reecrites par Uri.AbsoluteUri, qui encode les guillemets (%22), les espaces
+    /// et convertit les \ en / : plus rien ne peut s'echapper de l'argument.
+    /// </summary>
+    internal static string NormalizeUrl(string? url)
+    {
+        if (Uri.TryCreate((url ?? string.Empty).Trim(), UriKind.Absolute, out var uri)
+            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+        {
+            string normalized = uri.AbsoluteUri;
+            if (!normalized.Contains('"') && !normalized.Contains('\\'))   // ceinture et bretelles
+                return normalized;
+        }
+        throw new ArgumentException(Resona.Models.Strings.Current.IsFr
+            ? "URL invalide : colle un lien http(s) complet."
+            : "Invalid URL: paste a full http(s) link.");
+    }
+
+    private static string BuildArgumentsCore(string url, DownloadOptions opts)
+    {
         string formatExt = opts.Format switch
         {
             DownloadFormat.Mp3    => "mp3",
@@ -4626,6 +5222,8 @@ public class AutoTagResult
     // Paroles a ecrire dans le tag du fichier (texte brut, ou LRC si synchronisees). null = ne pas toucher.
     public string? Lyrics { get; set; }
     public double Score { get; set; }
+    // Vrai quand l'album vient deja d'un album studio officiel confirme par MusicBrainz (pas besoin de le re-resoudre).
+    public bool AlbumIsStudio { get; set; }
 }
 
 public static class AutoTagService
@@ -4753,15 +5351,39 @@ public static class AutoTagService
     public static async Task<AutoTagResult?> LookupAsync(string artist, string title, TimeSpan? duration = null, string? filePath = null)
     {
         // Step 1: Try AcoustID audio fingerprint first — it's never wrong, only absent.
+        var swLookup = System.Diagnostics.Stopwatch.StartNew();
+        Log($"=== Lookup === fichier='{(filePath == null ? "" : Path.GetFileName(filePath))}' artiste='{artist}' titre='{title}' duree={duration}");
+        AutoTagResult? fpTagged = null;   // empreinte dont le titre porte une mention de version absente du fichier : verifiee d'abord avec les autres sources
+        AutoTagResult? fpFallback = null;   // empreinte fiable mais incoherente avec le nom du fichier : dernier recours seulement
         if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
         {
-            var fpResult = await FingerprintLookupAsync(filePath);
+            var (fpTitleRef, fpArtistRef) = PrepareSearchTerms(artist, title, filePath);
+            var fpResult = await FingerprintLookupAsync(filePath, fpTitleRef, fpArtistRef);
+            Log($"Empreinte ({swLookup.ElapsedMilliseconds} ms) : " + (fpResult == null
+                ? "aucun resultat fiable (fpcalc/AcoustID indisponible, ou confiance trop basse)"
+                : $"'{fpResult.Title}' - '{fpResult.Artist}' album='{fpResult.Album}' annee={fpResult.Year} score={fpResult.Score:F3} albumStudio={fpResult.AlbumIsStudio} | reference='{fpTitleRef}' / '{fpArtistRef}' valide={IsResultValid(fpResult, fpTitleRef, fpArtistRef)} generique={IsGenericReference(fpTitleRef)}"));
             // Ne plus forcer Score=1.0 ici : FingerprintLookupAsync renvoie deja un score fiable,
             // proportionnel a la confiance reelle d'AcoustID (voir MinAcoustIdScore la-bas). Un match
             // fingerprint a faible confiance ne doit pas etre traite comme une certitude absolue.
             if (fpResult != null)
             {
-                return fpResult;
+                // Garde-fou : une empreinte a confiance moyenne n'est creue que si elle colle au nom du fichier. Sans ca, un faux positif d'AcoustID
+                // (ex: un autre morceau sans aucun rapport) etait renvoye tel quel. Confiance elevee : creue directement.
+                if (IsResultValid(fpResult, fpTitleRef, fpArtistRef) || IsGenericReference(fpTitleRef))
+                {
+                    if (!IsGenericReference(fpTitleRef) && HasUnrequestedVersionTag(fpResult.Title, fpTitleRef))
+                    {
+                        Log($"Empreinte : le titre '{fpResult.Title}' porte une mention de version que le nom du fichier n'a pas -> verification avec les autres sources");
+                        fpTagged = fpResult;
+                    }
+                    else
+                    {
+                        await ApplyOriginalAlbumAsync(fpResult, duration);
+                        return fpResult;
+                    }
+                }
+                if (fpResult.Score >= FingerprintTrustedScore) fpFallback = fpResult;
+                System.Diagnostics.Debug.WriteLine($"AutoTag empreinte ignoree (incoherente avec le fichier) : '{fpResult.Title}' - '{fpResult.Artist}' (score={fpResult.Score:F3})");
             }
         }
 
@@ -4788,19 +5410,24 @@ public static class AutoTagService
 
         var appleWebTask = AppleMusicWebLookupAsync(searchArtist, searchQueryTitle, duration);
         var itunesTask   = ItunesLookupAsync(searchArtist, searchQueryTitle, cleanedTitle, searchArtist, duration);
-        var mbTask       = MusicBrainzLookupAsync(searchArtist, searchQueryTitle, duration);
+        // MusicBrainz (1 requete/s) n'est plus dans la course : trop lent. Il sert d'abord a resoudre l'album d'origine, et de secours si les autres ne trouvent rien.
+        var mbTask       = Task.FromResult<AutoTagResult?>(null);
         var deezerTask   = DeezerLookupAsync(searchArtist, searchQueryTitle, duration);
 
         System.Diagnostics.Debug.WriteLine($"AutoTag texte: titre original='{title}', titre nettoye='{cleanedTitle}', artiste recherche='{searchArtist}'");
 
-        var tasks = new List<Task<AutoTagResult?>> { appleWebTask, itunesTask, mbTask, deezerTask };
+        var tasks = new List<Task<AutoTagResult?>> { appleWebTask, itunesTask, deezerTask };
         var timeoutTask = Task.Delay(10000);
+        Task? graceTask = null;   // court delai apres le 1er bon resultat : laisse les autres sources repondre pour pouvoir comparer
 
         var candidates = new List<AutoTagResult>();
+        var candidateSources = new Dictionary<AutoTagResult, string>();
         while (tasks.Count > 0)
         {
-            var finished = await Task.WhenAny(tasks.Concat(new Task[] { timeoutTask }));
-            if (finished == timeoutTask) break;
+            var waitFor = new List<Task>(tasks.Cast<Task>()) { timeoutTask };
+            if (graceTask != null) waitFor.Add(graceTask);
+            var finished = await Task.WhenAny(waitFor);
+            if (finished == timeoutTask || finished == graceTask) break;
 
             tasks.Remove((Task<AutoTagResult?>)finished);
             var res = ((Task<AutoTagResult?>)finished).Result;
@@ -4809,23 +5436,61 @@ public static class AutoTagService
             if (res != null)
             {
                 bool valid = IsResultValid(res, cleanedTitle, searchArtist);
+                Log($"Source {sourceName} ({swLookup.ElapsedMilliseconds} ms) : '{res.Title}' - '{res.Artist}' album='{res.Album}' annee={res.Year} piste={res.TrackNumber} score={res.Score:F3} valide={valid}");
                 System.Diagnostics.Debug.WriteLine($"AutoTag texte [{sourceName}]: trouve '{res.Title}' - '{res.Artist}' (album='{res.Album}'), score={res.Score:F3}, valide={valid}");
                 if (valid)
                 {
                     candidates.Add(res);
-                    if (res.Score >= 0.8) { System.Diagnostics.Debug.WriteLine($"AutoTag texte: acceptation immediate de [{sourceName}] (score >= 0.8)"); return res; }
+                    candidateSources[res] = sourceName;
+                    if (res.Score >= 0.8 && graceTask == null) graceTask = Task.Delay(App.Settings.Current.AutoTagHighQuality ? 2000 : 300);
                 }
             }
             else
             {
+                Log($"Source {sourceName} ({swLookup.ElapsedMilliseconds} ms) : aucun resultat");
                 System.Diagnostics.Debug.WriteLine($"AutoTag texte [{sourceName}]: aucun resultat.");
             }
         }
 
-        var best = candidates.OrderByDescending(c => c.Score).FirstOrDefault();
+        if (candidates.Count == 0 && fpTagged == null)
+        {
+            Log("Aucun candidat valide des sources texte : essai MusicBrainz en secours");
+            var mbFallback = await MusicBrainzLookupAsync(searchArtist, searchQueryTitle, duration);
+            Log($"MusicBrainz (secours) : " + (mbFallback == null ? "aucun resultat" : $"'{mbFallback.Title}' - '{mbFallback.Artist}' album='{mbFallback.Album}' annee={mbFallback.Year} score={mbFallback.Score:F3}"));
+            if (mbFallback != null && IsResultValid(mbFallback, cleanedTitle, searchArtist))
+            {
+                candidates.Add(mbFallback);
+                candidateSources[mbFallback] = "MusicBrainz";
+            }
+        }
+
+        // Le meilleur resultat parmi TOUTES les sources recues (et non plus la premiere qui repond : le resultat changeait d'une relance a l'autre).
+        // Empreinte dont le titre porte une mention de version absente du fichier : on la garde comme base (album, annee, artiste),
+        // et on ne prend aux autres sources que le NOM le plus simple, si c'est bien le meme morceau.
+        if (fpTagged != null)
+        {
+            string simplest = PickSimplestSameSongTitle(fpTagged.Title, fpTagged.Artist, candidates, cleanedTitle);
+            Log($"Titre de l'empreinte '{fpTagged.Title}' -> '{simplest}' (autres sources : {(candidates.Count == 0 ? "aucune" : string.Join(" | ", candidates.Select(c => c.Title)))})");
+            fpTagged.Title = simplest;
+            await ApplyOriginalAlbumAsync(fpTagged, duration);
+            Log($"=== Resultat final ({swLookup.ElapsedMilliseconds} ms) : '{fpTagged.Title}' - '{fpTagged.Artist}' album='{fpTagged.Album}' annee={fpTagged.Year} piste={fpTagged.TrackNumber}");
+            return fpTagged;
+        }
+
+        var best = PickBestCandidate(candidates, candidateSources);
+        if (best != null && HasUnrequestedVersionTag(best.Title, cleanedTitle))
+        {
+            string simplestTitle = PickSimplestSameSongTitle(best.Title, best.Artist, candidates, cleanedTitle);
+            if (simplestTitle != best.Title) { Log($"Titre '{best.Title}' -> '{simplestTitle}' (le meme morceau est nomme plus simplement par une autre source)"); best.Title = simplestTitle; }
+        }
         if (best != null)
         {
-            System.Diagnostics.Debug.WriteLine($"AutoTag texte: meilleur candidat retenu = '{best.Title}' - '{best.Artist}' (score={best.Score:F3})");
+            Log($"Choix texte ({swLookup.ElapsedMilliseconds} ms) avant resolution de l'album : '{best.Title}' - '{best.Artist}' album='{best.Album}' annee={best.Year} piste={best.TrackNumber}");
+            // Les stores nomment les singles "Titre - Single" : on garde simplement "Single" (l'album studio, s'il existe, remplacera ensuite).
+            NormalizeSingleAlbum(best, candidates);
+            await ApplyOriginalAlbumAsync(best, duration);
+            Log($"=== Resultat final ({swLookup.ElapsedMilliseconds} ms) : '{best.Title}' - '{best.Artist}' album='{best.Album}' annee={best.Year} piste={best.TrackNumber} cover={(string.IsNullOrEmpty(best.CoverPath) ? "non" : "oui")}");
+            System.Diagnostics.Debug.WriteLine($"AutoTag texte: meilleur candidat retenu = '{best.Title}' - '{best.Artist}' (album='{best.Album}', annee={best.Year}, score={best.Score:F3})");
             return best;
         }
 
@@ -4842,13 +5507,15 @@ public static class AutoTagService
             if (fallbackItunes != null && IsResultValid(fallbackItunes, cleanedTitle, searchArtist) && fallbackItunes.Score >= 0.72) return fallbackItunes;
         }
 
-        return null;
+        Log($"=== Resultat final ({swLookup.ElapsedMilliseconds} ms) : " + (fpFallback == null ? "rien trouve" : $"empreinte de secours '{fpFallback.Title}' - '{fpFallback.Artist}' album='{fpFallback.Album}'"));
+        return fpFallback;
     }
 
     private static async Task<AutoTagResult?> ItunesLookupAsync(string artist, string title, string originalTitle, string originalArtist, TimeSpan? duration = null)
     {
         try
         {
+            var variants = new List<AutoTagResult>();   // toutes les editions valides du morceau : on choisit ensuite l'album d'origine (et non le 1er de la liste)
             string q = Uri.EscapeDataString($"{artist} {title}".Trim());
             var json = System.Text.Encoding.UTF8.GetString(await _http.GetByteArrayAsync($"https://itunes.apple.com/search?term={q}&entity=song&limit=15"));
             var doc = System.Text.Json.JsonDocument.Parse(json);
@@ -4879,10 +5546,12 @@ public static class AutoTagService
                     res.Year = year;
                     res.TrackNumber = trackNum;
                     res.Genre = genre;
-                    res.Score = 1.0;
-                    return res;
+                    int trackMs = item.TryGetProperty("trackTimeMillis", out var ttm) && ttm.ValueKind == System.Text.Json.JsonValueKind.Number ? ttm.GetInt32() : 0;
+                    res.Score = ScoreItunesVariant(originalArtist, originalTitle, res, trackMs, duration);
+                    variants.Add(res);
                 }
             }
+            if (variants.Count > 0) return PickItunesVariant(variants);
             
             // Fallback: Search just the title
             q = Uri.EscapeDataString($"{title}".Trim());
@@ -4915,10 +5584,12 @@ public static class AutoTagService
                     res.Year = year;
                     res.TrackNumber = trackNum;
                     res.Genre = genre;
-                    res.Score = 1.0;
-                    return res;
+                    int trackMs = item.TryGetProperty("trackTimeMillis", out var ttm) && ttm.ValueKind == System.Text.Json.JsonValueKind.Number ? ttm.GetInt32() : 0;
+                    res.Score = ScoreItunesVariant(originalArtist, originalTitle, res, trackMs, duration);
+                    variants.Add(res);
                 }
             }
+            if (variants.Count > 0) return PickItunesVariant(variants);
         }
         catch { }
         return null;
@@ -4986,7 +5657,7 @@ public static class AutoTagService
                 return (d, Score: score);
             })
             .OrderByDescending(x => x.Score)
-            .FirstOrDefault();
+            .ToList() is { Count: > 0 } scoredList ? PickDeezerVariant(scoredList) : (null, 0.0);
     }
 
     private static async Task<AutoTagResult?> MusicBrainzLookupAsync(string artist, string title, TimeSpan? duration = null)
@@ -5023,7 +5694,7 @@ public static class AutoTagService
                 string url = $"https://musicbrainz.org/ws/2/recording/?query={Uri.EscapeDataString(q)}&fmt=json&limit=8";
                 try
                 {
-                    var response = await _http.GetFromJsonAsync<MusicBrainzResponse>(url);
+                    var response = await MbGetAsync<MusicBrainzResponse>(url, 2);
                     if (response?.recordings == null) continue;
                     foreach (var r in response.recordings)
                     {
@@ -5043,12 +5714,13 @@ public static class AutoTagService
                     }
                 }
                 catch { }
+                if (candidates.Count > 0) break;   // un bon resultat suffit : l'album d'origine est resolu ensuite, et chaque requete coute 1,1 s
             }
 
             var best = candidates.OrderByDescending(c => c.score).FirstOrDefault();
             if (best.rec == null || best.score < MinScoreThreshold) return null;
 
-            var firstRelease = best.rec.releases?.FirstOrDefault();
+            var firstRelease = PickOriginalRelease(best.rec.releases);
             var tag = best.rec.tags?.OrderByDescending(t => t.count).FirstOrDefault();
             var bestArtist = best.rec.artistCredit?.FirstOrDefault()?.name ?? artist;
 
@@ -5065,6 +5737,437 @@ public static class AutoTagService
             };
         }
         catch { return null; }
+    }
+
+    private const double FingerprintTrustedScore = 0.875;   // = confiance AcoustID de 0.9 (voir MinAcoustIdScore) : au-dessus, l'empreinte est creue sans autre verification
+
+    // Titre de reference (nom du fichier nettoye) et artiste de recherche, comme dans LookupAsync.
+    private static (string Title, string Artist) PrepareSearchTerms(string artist, string title, string? filePath)
+    {
+        string cleanedTitle = CleanTitle(!string.IsNullOrEmpty(filePath) ? System.IO.Path.GetFileNameWithoutExtension(filePath) : title);
+        string searchArtist = (artist ?? "").Split(new[] { ',', ';', '/', '&', '|', '\\', '+' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(s => s.Trim())
+            .FirstOrDefault(s => s.Length > 0) ?? "";
+        if (searchArtist.Contains("inconnu", StringComparison.OrdinalIgnoreCase) || searchArtist.Contains("unknown", StringComparison.OrdinalIgnoreCase))
+            searchArtist = "";
+        return (cleanedTitle, searchArtist);
+    }
+
+    private static string NameKey(string? s)
+        => System.Text.RegularExpressions.Regex.Replace((s ?? "").ToLowerInvariant(), @"[^\p{L}\p{N}]", "");
+
+    // Cle d'identite d'un morceau (titre sans parentheses + premier artiste) pour reconnaitre le meme morceau d'une source a l'autre.
+    private static string SongKey(string? title, string? artist)
+    {
+        string t = System.Text.RegularExpressions.Regex.Replace(title ?? "", @"[\(\[].*?[\)\]]", "");
+        string a = (artist ?? "").Split(new[] { ',', ';', '/', '&', '+' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+        return NameKey(t) + "|" + NameKey(a);
+    }
+
+    // Meilleur resultat parmi les sources, de facon deterministe (score, puis ordre de preference des sources), avec l'album et l'annee d'ORIGINE du morceau.
+    private static AutoTagResult? PickBestCandidate(List<AutoTagResult> candidates, Dictionary<AutoTagResult, string> sources)
+    {
+        if (candidates.Count == 0) return null;
+        int Rank(AutoTagResult r) => sources.TryGetValue(r, out var s) ? (s == "iTunes" ? 0 : s == "Deezer" ? 1 : s == "MusicBrainz" ? 2 : 3) : 4;
+
+        var best = candidates.OrderByDescending(c => Math.Round(c.Score, 2)).ThenBy(Rank).First();
+
+        string key = SongKey(best.Title, best.Artist);
+        var oldest = candidates
+            .Where(c => c.Year is > 1900 && !string.IsNullOrWhiteSpace(c.Album) && SongKey(c.Title, c.Artist) == key)
+            .OrderBy(c => c.Year).ThenBy(Rank)
+            .FirstOrDefault();
+
+        if (oldest != null && !ReferenceEquals(oldest, best) && (best.Year == null || oldest.Year < best.Year))
+        {
+            best.Album = oldest.Album;
+            best.Year = oldest.Year;
+            if (oldest.TrackNumber != null) best.TrackNumber = oldest.TrackNumber;
+            if (oldest.TrackCount != null) best.TrackCount = oldest.TrackCount;
+            if (!string.IsNullOrEmpty(oldest.CoverPath)) best.CoverPath = oldest.CoverPath;
+        }
+        return best;
+    }
+
+    // Vrai score iTunes (avant : 1.0 pour tout resultat valide, donc iTunes gagnait toujours la course).
+    private static double ScoreItunesVariant(string originalArtist, string originalTitle, AutoTagResult res, int trackMs, TimeSpan? duration)
+    {
+        double s = CalculateScore((originalArtist ?? "").ToLower(), (originalTitle ?? "").ToLower(), (res.Artist ?? "").ToLower(), (res.Title ?? "").ToLower());
+        double targetMs = duration?.TotalMilliseconds ?? 0;
+        if (targetMs > 0 && trackMs > 0)
+        {
+            double ratio = Math.Min(targetMs, trackMs) / Math.Max(targetMs, trackMs);
+            if (ratio > 0.8) s += ratio * 0.2;
+        }
+        return s;
+    }
+
+    // Parmi les editions iTunes du meme morceau (scores proches) : album d'origine (pas une compilation), puis sortie la plus ancienne.
+    private static AutoTagResult PickItunesVariant(List<AutoTagResult> variants)
+    {
+        double top = variants.Max(v => v.Score);
+        return variants
+            .Where(v => v.Score >= top - 0.05)
+            .OrderBy(v => v.Year ?? 9999)
+            .ThenBy(v => v.TrackNumber ?? 999)
+            .ThenByDescending(v => v.Score)
+            .First();
+    }
+
+    private static (DeezerTrack? d, double Score) PickDeezerVariant(List<(DeezerTrack d, double Score)> list)
+    {
+        double top = list.Max(x => x.Score);
+        var pick = list
+            .Where(x => x.Score >= top - 0.05)
+            .OrderBy(x => int.TryParse(x.d.release_date?.Split('-')[0], out var yr) ? yr : 9999)
+            .ThenByDescending(x => x.Score)
+            .First();
+        return (pick.d, pick.Score);
+    }
+
+    // Album studio = type principal "Album" sans type secondaire (ni Compilation, ni Live, ni Soundtrack, ni Remix...).
+    private static bool IsStudioReleaseGroup(Release r)
+        => string.Equals(r.releaseGroup?.primaryType, "Album", StringComparison.OrdinalIgnoreCase)
+           && (r.releaseGroup?.secondaryTypes == null || r.releaseGroup.secondaryTypes.Count == 0);
+
+    // Date de premiere parution de l'album (groupe de sorties) si connue, sinon date de cette edition.
+    private static string ReleaseSortKey(Release r)
+    {
+        string d = !string.IsNullOrEmpty(r.releaseGroup?.firstReleaseDate) ? r.releaseGroup!.firstReleaseDate! : (r.date ?? "");
+        return string.IsNullOrEmpty(d) ? "9999" : d.PadRight(10, '9');
+    }
+
+    // Release d'origine : album studio officiel d'abord, puis on relache progressivement ; la plus ancienne gagne.
+    // Identification aupres de MusicBrainz (ils demandent un nom d'application + un contact reel ; un nom generique est limite plus durement -> 503).
+    private const string MbUserAgent = "Resona/2.4 (https://github.com/Loukkkk/Resona)";
+
+    // Single = type principal "Single" (les singles de film/serie, type secondaire Soundtrack, comptent ; pas les remix, lives, compilations...).
+    private static bool IsSingleReleaseGroup(Release r)
+        => string.Equals(r.releaseGroup?.primaryType, "Single", StringComparison.OrdinalIgnoreCase)
+           && (r.releaseGroup?.secondaryTypes == null || !r.releaseGroup.secondaryTypes.Any(s => s is "Remix" or "Live" or "Compilation" or "DJ-mix" or "Mixtape/Street" or "Demo"));
+
+    // Terme de requete MusicBrainz. Si le texte contient une apostrophe ("Gangsta's Paradise"), on essaie ses variantes (', \u2019, sans, avec espace) :
+    // remplacer l'apostrophe par une espace comme avant ne trouvait rien.
+    private static string MbTerm(string field, string original, string plain)
+    {
+        if (!original.Contains('\'') && !original.Contains('\u2019')) return $"{field}:\"{plain}\"";
+        string clean = System.Text.RegularExpressions.Regex.Replace(original, @"[\(\[].*?[\)\]]", " ").Replace("\"", " ").Replace("\\", " ");
+        clean = System.Text.RegularExpressions.Regex.Replace(clean, @"\s+", " ").Trim();
+        var variants = new[]
+        {
+            clean,
+            clean.Replace('\'', '\u2019'),
+            clean.Replace('\u2019', '\''),
+            System.Text.RegularExpressions.Regex.Replace(clean, "['\u2019]", ""),
+            System.Text.RegularExpressions.Regex.Replace(clean, "['\u2019]", " ")
+        }.Where(v => v.Length > 0).Distinct().ToList();
+        return "(" + string.Join(" OR ", variants.Select(v => $"{field}:\"{v}\"")) + ")";
+    }
+
+    // Les stores nomment les singles "Titre - Single" (iTunes, Apple) ou donnent au single le nom du titre (Deezer).
+    // Si un store dit "- Single" pour ce morceau, tout album portant le nom du titre est en realite un single.
+    private static void NormalizeSingleAlbum(AutoTagResult best, IEnumerable<AutoTagResult> candidates)
+    {
+        if (string.IsNullOrWhiteSpace(best.Album)) return;
+        if (best.Album.EndsWith(" - Single", StringComparison.OrdinalIgnoreCase)) { best.Album = "Single"; return; }
+        string key = SongKey(best.Title, best.Artist);
+        bool storeSaysSingle = candidates.Any(c => SongKey(c.Title, c.Artist) == key && c.Album != null && c.Album.EndsWith(" - Single", StringComparison.OrdinalIgnoreCase));
+        string titleCore = System.Text.RegularExpressions.Regex.Replace(best.Title ?? "", @"[\(\[].*?[\)\]]", "");
+        string albumCore = System.Text.RegularExpressions.Regex.Replace(best.Album, @"[\(\[].*?[\)\]]", "");
+        if (storeSaysSingle && NameKey(albumCore) == NameKey(titleCore)) best.Album = "Single";
+    }
+
+    // Vrai si CETTE edition est l'originale (ou sort a 1 an pres de la 1re parution de l'album) : sinon le morceau n'est qu'un titre bonus
+    // d'une reedition (ex. "Lay All Your Love on Me" sur la reedition 2001 de Voulez-Vous, alors qu'il est sur Super Trouper).
+    private static bool OriginalEdition(Release r)
+    {
+        string g = r.releaseGroup?.firstReleaseDate ?? "";
+        string e = r.date ?? "";
+        if (g.Length < 4 || e.Length < 4) return true;   // info manquante : on ne peut pas ecarter
+        return !(int.TryParse(e.Substring(0, 4), out var ey) && int.TryParse(g.Substring(0, 4), out var gy)) || ey <= gy + 1;
+    }
+
+    private static bool OfficialOrUnknown(Release r)
+        => r.status == null || string.Equals(r.status, "Official", StringComparison.OrdinalIgnoreCase);
+
+    // Vrai si le titre trouve porte une mention de version entre parentheses/crochets ("(89ers Reworked Mix)", "(club mix)"...) que le NOM DU FICHIER n'a pas.
+    // Regle generale : le fichier est la reference. Si son nom ne parle pas d'une version, une empreinte qui tombe sur un remix/une edition est suspecte.
+    // Les "(feat. ...)" sont ignores, et une mention presente dans le nom du fichier est normale.
+    private static bool HasUnrequestedVersionTag(string? title, string? refTitle) => CountUnrequestedTags(title, refTitle) > 0;
+
+    private static int CountUnrequestedTags(string? title, string? refTitle)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return 0;
+        string refKey = NameKey(refTitle);
+        int count = 0;
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(title, @"[\(\[]([^\)\]]*)[\)\]]"))
+        {
+            string inner = m.Groups[1].Value.Trim();
+            if (System.Text.RegularExpressions.Regex.IsMatch(inner, @"^(?i:feat|ft|featuring|with)\b")) continue;
+            string innerKey = NameKey(inner);
+            if (innerKey.Length > 0 && !refKey.Contains(innerKey)) count++;
+        }
+        return count;
+    }
+
+    // Parmi les autres sources, cherche le MEME morceau (meme titre sans parentheses + meme artiste) avec moins de mentions de version
+    // que le titre de base. Sert uniquement a choisir le NOM le plus simple : album, annee... restent ceux du resultat de base.
+    private static string PickSimplestSameSongTitle(string? title, string? artist, IEnumerable<AutoTagResult> others, string? refTitle)
+    {
+        string best = title ?? "";
+        string key = SongKey(title, artist);
+        int bestTags = CountUnrequestedTags(best, refTitle);
+        foreach (var o in others)
+        {
+            if (string.IsNullOrWhiteSpace(o.Title) || SongKey(o.Title, o.Artist) != key) continue;
+            int tags = CountUnrequestedTags(o.Title, refTitle);
+            if (tags < bestTags) { best = o.Title!; bestTags = tags; }
+        }
+        return best;
+    }
+
+    private static int YearOfKey(string key)
+        => key.Length >= 4 && int.TryParse(key.Substring(0, 4), out var y) ? y : 9999;
+
+    // Vrai si la sortie est creditee a l'artiste (ou si l'info est absente : on ne peut pas ecarter).
+    private static bool ReleaseByArtist(Release r, string? artistKey)
+        => string.IsNullOrEmpty(artistKey) || r.artistCredit == null || r.artistCredit.Count == 0
+           || r.artistCredit.Any(c => NameKey(c.name) == artistKey || NameKey(c.artist?.name) == artistKey);
+
+    private static Release? PickOriginalRelease(List<Release>? releases, string? artistKey = null)
+    {
+        if (releases == null || releases.Count == 0) return null;
+        var all = releases.Where(r => !string.IsNullOrWhiteSpace(r.title)).ToList();
+        if (all.Count == 0) return releases[0];
+        bool Official(Release r) => string.Equals(r.status, "Official", StringComparison.OrdinalIgnoreCase);
+        bool NoSecondary(Release r) => (r.releaseGroup?.secondaryTypes?.Count ?? 0) == 0;
+
+        var tiers = new Func<Release, bool>[]
+        {
+            r => Official(r) && IsStudioReleaseGroup(r) && ReleaseByArtist(r, artistKey) && OriginalEdition(r),
+            r => IsStudioReleaseGroup(r) && ReleaseByArtist(r, artistKey) && OriginalEdition(r),
+            r => Official(r) && IsStudioReleaseGroup(r) && ReleaseByArtist(r, artistKey),
+            r => IsStudioReleaseGroup(r) && ReleaseByArtist(r, artistKey),
+            r => Official(r) && NoSecondary(r) && ReleaseByArtist(r, artistKey),
+            r => Official(r) && ReleaseByArtist(r, artistKey),
+            r => ReleaseByArtist(r, artistKey),
+            r => true
+        };
+        foreach (var tier in tiers)
+        {
+            var pool = all.Where(tier).ToList();
+            if (pool.Count > 0) return pool.OrderBy(ReleaseSortKey, StringComparer.Ordinal).First();
+        }
+        return all[0];
+    }
+
+    private static string StripAccents(string s)
+    {
+        var n = s.Normalize(System.Text.NormalizationForm.FormD);
+        var sb = new System.Text.StringBuilder(n.Length);
+        foreach (var c in n)
+            if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark) sb.Append(c);
+        return sb.ToString().Normalize(System.Text.NormalizationForm.FormC);
+    }
+
+    // Le TITRE PRINCIPAL du resultat (sans parentheses ni "feat.") doit se retrouver dans le nom du fichier.
+    // Evite qu'un autre morceau passe parce qu'il partage un invite/artiste (ex. "Older Me (feat. Marvin Brooks)" pour "Love Bomb ft. Marvin Brooks").
+    private static bool TitleCoreInReference(string? resultTitle, string? originalTitle)
+    {
+        if (string.IsNullOrWhiteSpace(resultTitle) || string.IsNullOrWhiteSpace(originalTitle)) return true;
+        string core = System.Text.RegularExpressions.Regex.Replace(resultTitle, @"[\(\[].*?[\)\]]", " ");
+        core = System.Text.RegularExpressions.Regex.Replace(core, @"(?i)\b(feat|ft|featuring)\b.*$", " ");
+        string coreNorm = StripAccents(core).ToLowerInvariant();
+        var coreWords = System.Text.RegularExpressions.Regex.Matches(coreNorm, @"[\p{L}\p{N}]+").Select(m => m.Value).ToList();
+        if (coreWords.Count == 0) return true;
+        string refNorm = StripAccents(originalTitle).ToLowerInvariant();
+        if (NameKey(refNorm).Contains(NameKey(coreNorm))) return true;   // cas colle ("theDOGS" / "The Dogs")
+        var refWords = new HashSet<string>(System.Text.RegularExpressions.Regex.Matches(refNorm, @"[\p{L}\p{N}]+").Select(m => m.Value));
+        int hit = coreWords.Count(w => w.Length <= 3 ? refWords.Contains(w) : refNorm.Contains(w));
+        return (double)hit / coreWords.Count >= 0.75;
+    }
+
+    // Titre de reference trop vague ("Track 01", "audio", chiffres...) pour contredire une empreinte audio.
+    private static bool IsGenericReference(string? title)
+    {
+        string t = (title ?? "").Trim();
+        if (t.Length < 3) return true;
+        return System.Text.RegularExpressions.Regex.IsMatch(t, @"^(?i:track|piste|audio|untitled|sans titre|unknown|inconnu|new recording|recording)?[\s_\-]*\d*$");
+    }
+
+    // Retrouve l'album STUDIO d'origine du morceau choisi (et sa 1re annee de parution) via MusicBrainz, car les APIs de
+    // recherche renvoient souvent une compilation ("90s Songs", "Party All Night"...). Sans resultat sur, on ne touche a rien.
+    // Toutes les requetes MusicBrainz passent par ici : une a la fois, 1,1 s d'ecart minimum (limite du service), avec nouvel essai.
+    // Sans ca, les recherches lancees en parallele se faisaient refuser (503) et le resultat changeait d'une relance a l'autre.
+    // Journal : %LOCALAPPDATA%\Resona\logs\resona.log, lignes [AutoTag].
+    private static void Log(string message) => LogService.Write("AutoTag", message);
+
+    private static readonly SemaphoreSlim _mbGate = new(1, 1);
+    private static DateTime _mbLastCallUtc = DateTime.MinValue;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Release> _albumCache = new();
+
+    private static async Task<T?> MbGetAsync<T>(string url, int attempts = 3) where T : class
+    {
+        for (int i = 0; i < attempts; i++)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            bool penalized = false;
+            await _mbGate.WaitAsync();
+            try
+            {
+                var wait = TimeSpan.FromMilliseconds(1000) - (DateTime.UtcNow - _mbLastCallUtc);
+                if (wait > TimeSpan.Zero) await Task.Delay(wait);
+                try
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                    req.Headers.UserAgent.Clear();
+                    req.Headers.UserAgent.ParseAdd(MbUserAgent);
+                    using var resp = await _http.SendAsync(req);
+                    resp.EnsureSuccessStatusCode();
+                    var data = await resp.Content.ReadFromJsonAsync<T>();
+                    Log($"MusicBrainz OK en {sw.ElapsedMilliseconds} ms (attente de file incluse) : {url}");
+                    return data;
+                }
+                catch (Exception ex)
+                {
+                    Log($"MusicBrainz ECHEC essai {i + 1}/{attempts} apres {sw.ElapsedMilliseconds} ms : {ex.GetType().Name} - {ex.Message} | {url}");
+                    if (ex.Message.Contains("503")) penalized = true;   // service surcharge : le prochain essai attend un peu plus (sans attente en double)
+                }
+                finally { _mbLastCallUtc = penalized ? DateTime.UtcNow.AddMilliseconds(600) : DateTime.UtcNow; }
+            }
+            finally { _mbGate.Release(); }
+        }
+        return null;
+    }
+
+    private static async Task ApplyOriginalAlbumAsync(AutoTagResult res, TimeSpan? duration)
+    {
+        try
+        {
+            var swRes = System.Diagnostics.Stopwatch.StartNew();
+            // Mode rapide (option Autotag desactivee) : on saute la resolution de l'album d'origine / 1re annee via MusicBrainz (nombreuses requetes a 1 s d'ecart).
+            if (!App.Settings.Current.AutoTagHighQuality) { Log("Resolution album : mode rapide, verification MusicBrainz ignoree"); return; }
+            if (res.AlbumIsStudio) { Log($"Resolution album : deja un album studio officiel via l'empreinte ('{res.Album}', {res.Year}), aucune requete"); return; }
+            if (string.IsNullOrWhiteSpace(res.Title) || string.IsNullOrWhiteSpace(res.Artist)) return;
+
+            static string Plain(string s)
+            {
+                s = System.Text.RegularExpressions.Regex.Replace(s, @"[\(\[].*?[\)\]]", " ");
+                s = System.Text.RegularExpressions.Regex.Replace(s, @"[^\p{L}\p{N}\s]", " ");
+                return System.Text.RegularExpressions.Regex.Replace(s, @"\s+", " ").Trim();
+            }
+
+            string t = Plain(res.Title!);
+            string a = Plain(res.Artist!.Split(new[] { ',', ';', '&', '/', '+' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "");
+            if (t.Length == 0 || a.Length == 0) return;
+
+            string cacheKey = NameKey(a) + "|" + NameKey(t);
+            Release? best = null;
+            bool cacheHit = _albumCache.TryGetValue(cacheKey, out best);
+            if (cacheHit) Log($"Resolution album : en memoire pour '{a}' - '{t}' -> '{best?.title}'");
+            if (!cacheHit)
+            {
+                best = null;
+                // Date de la toute 1re sortie officielle de la chanson (tous types) et single d'origine : sert a verifier que l'album retenu est bien celui d'origine.
+                string? firstAnyKey = null;
+                Release? bestSingle = null;
+                // L'album studio le plus ancien n'est valable que s'il date de la 1re sortie de la chanson (a 1 an pres) :
+                // sinon c'est un titre bonus de reedition ou un reenregistrement (ex. Gimme! Gimme! Gimme! sur la reedition 1997 de Super Trouper).
+                bool Consistent() => best != null && (firstAnyKey == null || YearOfKey(ReleaseSortKey(best)) <= YearOfKey(firstAnyKey) + 1);
+                // Le but est l'album d'origine de la CHANSON, pas de cette version du fichier (radio edit, rip YouTube...) : aucun filtre de duree.
+                // 1re requete : officiel + album seulement. Si rien, 2e requete plus large (le type d'album est ensuite verifie sur chaque resultat).
+                string recTerm = MbTerm("recording", res.Title!, t);
+                string artTerm = MbTerm("artist", res.Artist!.Split(new[] { ',', ';', '&', '/', '+' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "", a);
+                var plans = new[]
+                {
+                    (query: $"{recTerm} AND {artTerm} AND status:official AND primarytype:album", pages: 3),
+                    (query: $"{recTerm} AND {artTerm}", pages: 1)
+                };
+                foreach (var plan in plans)
+                {
+                    if (plan.pages == 1 && bestSingle != null) break;   // single deja identifie : la 2e requete (plus large) ne sert qu'a le trouver
+                    for (int page = 0; page < plan.pages && !Consistent(); page++)
+                    {
+                        string url = $"https://musicbrainz.org/ws/2/recording/?query={Uri.EscapeDataString(plan.query)}&fmt=json&limit=100&offset={page * 100}";
+                        var response = await MbGetAsync<MusicBrainzResponse>(url);
+                        if (response?.recordings == null) { Log($"Resolution album '{a}' - '{t}' : requete sans reponse exploitable (voir ECHEC ci-dessus), page {page}"); break; }
+                        int matchedRecs = 0, relCount = 0, studioCount = 0, noGroup = 0, otherArtist = 0;
+                        var nonStudioSamples = new List<string>();
+                        foreach (var rec in response.recordings)
+                        {
+                            if (string.IsNullOrWhiteSpace(rec.title)) continue;
+                            string recArtist = rec.artistCredit?.FirstOrDefault()?.name ?? "";
+                            // Titre ET artiste identiques (pas de ressemblance approximative) : sinon un autre morceau ou un reprise passe.
+                            if (NameKey(Plain(rec.title)) != NameKey(t)) continue;
+                            if (rec.artistCredit == null || !rec.artistCredit.Any(c => NameKey(c.name) == NameKey(a) || NameKey(c.artist?.name) == NameKey(a))) continue;
+                            matchedRecs++;
+                            foreach (var rel in rec.releases ?? new List<Release>())
+                            {
+                                relCount++;
+                                if (rel.releaseGroup == null) noGroup++;
+                                if (ReleaseByArtist(rel, NameKey(a)) && OfficialOrUnknown(rel) && !string.IsNullOrWhiteSpace(rel.title))
+                                {
+                                    string k = ReleaseSortKey(rel);
+                                    if (k != "9999" && (firstAnyKey == null || string.CompareOrdinal(k, firstAnyKey) < 0)) firstAnyKey = k;
+                                    bool isSingle = IsSingleReleaseGroup(rel)
+                                        && (rel.releaseGroup?.secondaryTypes == null || !rel.releaseGroup.secondaryTypes.Any(s => s is "Remix" or "Live" or "Compilation" or "DJ-mix" or "Mixtape/Street" or "Demo"));
+                                    if (isSingle && (bestSingle == null || string.CompareOrdinal(k, ReleaseSortKey(bestSingle)) < 0)) bestSingle = rel;
+                                }
+                                // Album de l'artiste lui-meme : ecarte les albums d'un autre artiste (compilations mal typees, "Various Artists"...).
+                                if (!ReleaseByArtist(rel, NameKey(a))) { otherArtist++; if (nonStudioSamples.Count < 8) nonStudioSamples.Add($"{rel.title} [autre artiste]"); continue; }
+                                if (string.IsNullOrWhiteSpace(rel.title) || !IsStudioReleaseGroup(rel) || !OfficialOrUnknown(rel))
+                                {
+                                    if (!string.IsNullOrWhiteSpace(rel.title) && nonStudioSamples.Count < 8)
+                                        nonStudioSamples.Add($"{rel.title} [{rel.releaseGroup?.primaryType ?? "?"}/{string.Join("+", rel.releaseGroup?.secondaryTypes ?? new List<string>())}]");
+                                    continue;
+                                }
+                                studioCount++;
+                                if (best == null || string.CompareOrdinal(ReleaseSortKey(rel), ReleaseSortKey(best)) < 0) best = rel;
+                            }
+                        }
+                        Log($"Resolution album '{a}' - '{t}' ({swRes.ElapsedMilliseconds} ms) : requete [{plan.query}] page {page} -> {response.recordings.Count} enregistrements, {matchedRecs} au bon titre+artiste, {relCount} sorties (sans info de type: {noGroup}, d'un autre artiste: {otherArtist}), {studioCount} albums studio. Ecartes (exemples) : {string.Join(" | ", nonStudioSamples)}");
+                        if (response.recordings.Count < 100) break;
+                    }
+                    if (Consistent()) break;
+                }
+                if (best != null && !Consistent())
+                {
+                    Log($"Resolution album '{a}' - '{t}' : album studio '{best.title}' ({ReleaseSortKey(best)}) ECARTE, la chanson est sortie des {firstAnyKey?.Substring(0, 4)} (titre bonus de reedition ou reenregistrement, pas l'album d'origine)");
+                    best = null;
+                }
+                if (best == null)
+                {
+                    // Pas d'album d'origine fiable (single seul, ou albums douteux) : annee = 1re sortie officielle, titre = single d'origine s'il existe.
+                    if (firstAnyKey != null && YearOfKey(firstAnyKey) is > 1900 and < 2100) res.Year = YearOfKey(firstAnyKey);
+                    if (bestSingle != null) { res.Album = "Single"; res.TrackNumber = null; res.TrackCount = null; }
+                    Log($"Resolution album '{a}' - '{t}' ({swRes.ElapsedMilliseconds} ms) : pas d'album studio d'origine -> annee={res.Year} (1re sortie {firstAnyKey}), album='{res.Album}' (sortie en single: {(bestSingle != null ? "oui" : "non")})");
+                    return;
+                }
+                _albumCache[cacheKey] = best;   // meme reponse a chaque relance pendant la session
+            }
+
+            Log($"Resolution album '{a}' - '{t}' ({swRes.ElapsedMilliseconds} ms) : retenu '{best.title}' (1re sortie {ReleaseSortKey(best)}) ; avant : '{res.Album}' / {res.Year}");
+            bool albumChanged = NameKey(best.title) != NameKey(res.Album);
+            if (int.TryParse(ReleaseSortKey(best).Substring(0, 4), out int y) && y > 1900 && y < 2100) res.Year = y;
+            if (albumChanged)
+            {
+                res.Album = best.title;
+                res.TrackNumber = null;   // numero de piste de l'ancien album (compilation) : faux pour l'album d'origine
+                res.TrackCount = best.trackCount;
+                if (!string.IsNullOrEmpty(best.id))
+                {
+                    string cover = $"https://coverartarchive.org/release/{best.id}/front-500";
+                    try
+                    {
+                        using var head = new HttpRequestMessage(HttpMethod.Head, cover);
+                        using var resp = await _http.SendAsync(head);
+                        if (resp.IsSuccessStatusCode) res.CoverPath = cover;
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
     }
 
     private static string CleanTitle(string raw)
@@ -5120,6 +6223,7 @@ public static class AutoTagService
 
         if (result.Artist.Contains("inconnu", StringComparison.OrdinalIgnoreCase) || result.Artist.Contains("unknown", StringComparison.OrdinalIgnoreCase)) return false;
         if (result.Title.Contains("inconnu", StringComparison.OrdinalIgnoreCase) || result.Title.Contains("unknown", StringComparison.OrdinalIgnoreCase)) return false;
+        if (!TitleCoreInReference(result.Title, originalTitle)) return false;
 
         if (result.Title.Contains(" - "))
         {
@@ -5214,7 +6318,55 @@ public static class AutoTagService
 
     public static bool WriteMetadata(string filePath, AutoTagResult data)
     {
+        try { return WriteMetadataCore(filePath, data); }
+        catch (Exception ex)
+        {
+            LogService.Write("AutoTag", ex, $"Ecriture des tags impossible ({filePath})");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Ecrit les tags (et la pochette) dans le fichier audio. Si le fichier est celui en cours de lecture (ou le suivant, precharge), le lecteur le
+    /// tient ouvert et Windows interdit d'y ecrire : on le libere le temps de l'ecriture, puis la lecture reprend au meme endroit.
+    /// Quelques essais si le fichier est tenu un instant par autre chose (analyse de volume, indexation Windows...). Ne leve jamais : l'echec est dans le resultat.
+    /// </summary>
+    public static async Task<(bool Success, string? Error)> WriteMetadataAsync(string filePath, AutoTagResult data)
+    {
         try
+        {
+            bool changed = false;
+            void Write()
+            {
+                for (int attempt = 1; ; attempt++)
+                {
+                    try
+                    {
+                        changed = WriteMetadataCore(filePath, data);
+                        return;
+                    }
+                    catch (IOException) when (attempt < 4)
+                    {
+                        System.Threading.Thread.Sleep(300);
+                    }
+                }
+            }
+
+            var engine = App.AudioEngine;
+            if (engine != null) await engine.RunWithFileReleasedAsync(filePath, Write);
+            else await Task.Run(Write);
+            return (changed, null);
+        }
+        catch (Exception ex)
+        {
+            LogService.Write("AutoTag", ex, $"Ecriture des tags impossible ({filePath})");
+            return (false, ex.Message);
+        }
+    }
+
+    // Ecriture brute : leve l'exception d'origine en cas d'echec (fichier verrouille, en lecture seule, format non ecrivable...).
+    private static bool WriteMetadataCore(string filePath, AutoTagResult data)
+    {
         {
             using var file = TagLib.File.Create(filePath);
             bool changed = false;
@@ -5236,15 +6388,47 @@ public static class AutoTagService
 
             if (data.CoverPath != null && File.Exists(data.CoverPath))
             {
-                var pic = new TagLib.Picture(data.CoverPath);
+                var coverBytes = File.ReadAllBytes(data.CoverPath);
+                // Image construite a la main : TagLib deduisait le type MIME de l'extension du fichier (toujours .jpg ici, meme pour un PNG / WebP telecharge),
+                // et sans type "pochette avant" certains lecteurs (VLC...) ne choisissent pas cette image.
+                var pic = new TagLib.Picture
+                {
+                    Data = new TagLib.ByteVector(coverBytes),
+                    Type = TagLib.PictureType.FrontCover,
+                    MimeType = SniffImageMime(coverBytes),
+                    Description = string.Empty
+                };
                 file.Tag.Pictures = new TagLib.IPicture[] { pic };
                 changed = true;
             }
 
             if (changed) file.Save();
+            file.Dispose();   // libere le fichier avant de le relire pour verifier la pochette
+            if (data.CoverPath != null && File.Exists(data.CoverPath)) VerifyEmbeddedCover(filePath, data.CoverPath);
             return changed;
         }
-        catch { return false; }
+    }
+
+    /// <summary>Type MIME reel d'une image d'apres ses premiers octets (et non d'apres l'extension du fichier).</summary>
+    private static string SniffImageMime(byte[] b)
+    {
+        if (b.Length >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) return "image/jpeg";
+        if (b.Length >= 8 && b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) return "image/png";
+        if (b.Length >= 12 && b[0] == (byte)'R' && b[1] == (byte)'I' && b[2] == (byte)'F' && b[3] == (byte)'F' && b[8] == (byte)'W' && b[9] == (byte)'E' && b[10] == (byte)'B' && b[11] == (byte)'P') return "image/webp";
+        if (b.Length >= 3 && b[0] == (byte)'G' && b[1] == (byte)'I' && b[2] == (byte)'F') return "image/gif";
+        return "image/jpeg";
+    }
+
+    /// <summary>Relit le fichier apres l'ecriture et verifie que la nouvelle pochette y est bien : sinon l'echec est signale, au lieu d'un succes silencieux avec l'ancienne pochette toujours dans le fichier.</summary>
+    private static void VerifyEmbeddedCover(string filePath, string coverPath)
+    {
+        byte[] expected = File.ReadAllBytes(coverPath);
+        using var check = TagLib.File.Create(filePath);
+        bool ok = check.Tag.Pictures.Any(p => p.Data.Data.AsSpan().SequenceEqual(expected));
+        if (!ok)
+            throw new InvalidDataException(Resona.Models.Strings.Current.IsFr
+                ? "La nouvelle pochette n'a pas été retrouvée dans le fichier après l'écriture."
+                : "The new cover was not found in the file after writing.");
     }
 
     private static string? _fpcalcPath;
@@ -5252,7 +6436,7 @@ public static class AutoTagService
     private static readonly string FpcalcExe = Path.Combine(FpcalcDir, "chromaprint-fpcalc-1.5.1-windows-x86_64", "fpcalc.exe");
     private const string AcoustIdApiKey = "ZmBZcnuMkk";
 
-    public static async Task<AutoTagResult?> FingerprintLookupAsync(string filePath)
+    public static async Task<AutoTagResult?> FingerprintLookupAsync(string filePath, string? refTitle = null, string? refArtist = null)
     {
         try
         {
@@ -5319,22 +6503,40 @@ public static class AutoTagService
             // piste voisine dans l'album...). Sans ce filtre, on acceptait n'importe quel score et on
             // forcait Score=1.0 ensuite, ce qui faisait passer des matchs foireux pour des identifications
             // certaines.
-            const double MinAcoustIdScore = 0.5;
+            const double MinAcoustIdScore = 0.6;   // (etait 0.5) : un peu plus strict, l'empreinte reste la source la plus fiable
 
-            var bestResult = acResp.results
+            var qualifying = acResp.results
                 .Where(r => (r.score ?? 0) >= MinAcoustIdScore && r.recordings?.Count > 0)
-                .OrderByDescending(r => r.score ?? 0)
-                .FirstOrDefault();
-            if (bestResult?.recordings == null || bestResult.recordings.Count == 0) return null;
+                .ToList();
+            if (qualifying.Count == 0) return null;
+
+            // Un meme resultat AcoustID peut lister des enregistrements sans rapport (liens errones de la base collaborative).
+            // Si on connait le titre/artiste du fichier, on prend l'enregistrement qui lui ressemble le plus, pas celui qui a le plus d'albums.
+            AcoustIdResult? bestResult = null;
+            AcoustIdRecording? bestRecording = null;
+            double bestPairRank = double.MinValue;
+            string refT = (refTitle ?? "").ToLowerInvariant();
+            string refA = (refArtist ?? "").ToLowerInvariant();
+            foreach (var r in qualifying)
+            {
+                foreach (var rec in r.recordings!)
+                {
+                    double agreement = 0;
+                    if (refT.Length > 0)
+                        agreement = CalculateScore(refA, refT, (rec.artists?.FirstOrDefault()?.name ?? "").ToLowerInvariant(), (rec.title ?? "").ToLowerInvariant());
+                    double rank = agreement * 10 + (r.score ?? 0) + Math.Min(rec.releasegroups?.Count ?? 0, 20) / 1000.0;
+                    // Parmi les enregistrements de l'empreinte, on prefere celui dont le titre n'ajoute pas de mention de version absente du fichier.
+                    if (refT.Length > 0 && !IsGenericReference(refTitle) && HasUnrequestedVersionTag(rec.title, refTitle)) rank -= 5;
+                    if (rank > bestPairRank) { bestPairRank = rank; bestResult = r; bestRecording = rec; }
+                }
+            }
+            if (bestResult == null || bestRecording == null) return null;
 
             // Parmi les recordings retournes pour ce fingerprint (souvent le meme enregistrement audio
             // reference plusieurs fois : single, album, reedition...), on ne peut pas deviner lequel est
             // le "bon" sans info supplementaire. On prend le plus riche en metadonnees (releasegroups)
             // comme avant, mais desormais seulement apres avoir garanti que le score global est fiable.
-            var bestRecording = bestResult.recordings
-                .OrderByDescending(r => r.releasegroups?.Count ?? 0)
-                .FirstOrDefault();
-            if (bestRecording == null) return null;
+
 
             // Le score final propage la vraie confiance AcoustID (remise a l'echelle 0.5-1.0 pour rester
             // coherent avec MinScoreThreshold/HighConfidenceThreshold utilises ailleurs dans le pipeline),
@@ -5394,20 +6596,20 @@ public static class AutoTagService
     {
         try
         {
-            string url = $"https://musicbrainz.org/ws/2/recording/{mbid}?fmt=json&inc=artists+releases+tags";
-            var recording = await _http.GetFromJsonAsync<Recording>(url);
+            string url = $"https://musicbrainz.org/ws/2/recording/{mbid}?fmt=json&inc=artists+artist-credits+releases+release-groups+tags";
+            var recording = await MbGetAsync<Recording>(url);
             if (recording == null || string.IsNullOrEmpty(recording.title)) return null;
 
-            var firstRelease = recording.releases?.FirstOrDefault();
+            var firstRelease = PickOriginalRelease(recording.releases, NameKey(recording.artistCredit?.FirstOrDefault()?.name ?? recording.artistCredit?.FirstOrDefault()?.artist?.name));
             var tag = recording.tags?.OrderByDescending(t => t.count).FirstOrDefault();
 
             return new AutoTagResult
             {
                 Title = recording.title,
                 Artist = recording.artistCredit?.FirstOrDefault()?.name ?? recording.artistCredit?.FirstOrDefault()?.artist?.name,
-                Album = firstRelease?.title,
-                Year = firstRelease?.date is string d && d.Length >= 4
-                       && int.TryParse(d[..4], out var y) ? y : null,
+                Album = firstRelease != null && IsSingleReleaseGroup(firstRelease) ? "Single" : firstRelease?.title,
+                Year = firstRelease != null && int.TryParse(ReleaseSortKey(firstRelease).Substring(0, 4), out var y) && y > 1900 && y < 2100 ? y : null,
+                AlbumIsStudio = firstRelease != null && IsStudioReleaseGroup(firstRelease) && OriginalEdition(firstRelease),
                 TrackCount = firstRelease?.trackCount,
                 Genre = tag?.name,
                 CoverPath = firstRelease?.id != null ? $"https://coverartarchive.org/release/{firstRelease.id}/front" : null,
@@ -5504,8 +6706,24 @@ public static class AutoTagService
         public string? id { get; set; }
         public string? title { get; set; }
         public string? date { get; set; }
+        public string? status { get; set; }
         [System.Text.Json.Serialization.JsonPropertyName("track-count")]
         public int? trackCount { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("release-group")]
+        public ReleaseGroupInfo? releaseGroup { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("artist-credit")]
+        public List<ArtistCreditWrapper>? artistCredit { get; set; }
+    }
+
+    private class ReleaseGroupInfo
+    {
+        public string? id { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("primary-type")]
+        public string? primaryType { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("secondary-types")]
+        public List<string>? secondaryTypes { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("first-release-date")]
+        public string? firstReleaseDate { get; set; }
     }
 
     private class Tag

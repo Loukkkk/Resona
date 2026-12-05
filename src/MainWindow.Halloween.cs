@@ -432,8 +432,8 @@ public sealed partial class MainWindow
     }
 
     // ------------------------------------------------------------------
-    //  Animation d'activation (~3 s) : flash orange/violet, brume qui monte,
-    //  volee de chauves-souris, puis "Happy Halloween" qui apparait et s'efface.
+    //  Animation d'activation (~4,5 s) : flash orange/violet, brume qui monte,
+    //  volee de chauves-souris et titre "Happy Halloween" anime lettre par lettre.
     // ------------------------------------------------------------------
 
     private void StopHalloweenIntro()
@@ -528,32 +528,9 @@ public sealed partial class MainWindow
             sb.Children.Add(beat);
         }
 
-        // 4) "Happy Halloween" : apparait (1.3 s -> 1.9 s), reste, puis s'efface (2.5 s -> 3.0 s)
+        // 4) Titre "Joyeux Halloween" anime (voir MainWindow.ThemeIntroTitle.cs)
         string message = Resona.Models.Strings.Current.IsFr ? "Joyeux Halloween" : "Happy Halloween";
-        var title = new Grid
-        {
-            Opacity = 0,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            RenderTransformOrigin = new Point(0.5, 0.5)
-        };
-        var titleScale = new CompositeTransform { ScaleX = 0.7, ScaleY = 0.7 };
-        title.RenderTransform = titleScale;
-        title.Children.Add(new TextBlock
-        {
-            Text = message, FontSize = 64, FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-            CharacterSpacing = 120, Foreground = new SolidColorBrush(violet),
-            Margin = new Thickness(4, 4, 0, 0), Opacity = 0.8
-        });
-        title.Children.Add(new TextBlock
-        {
-            Text = message, FontSize = 64, FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-            CharacterSpacing = 120, Foreground = new SolidColorBrush(orange)
-        });
-        layer.Children.Add(title);
-        KeyAnim(sb, title, "Opacity", (0.0, 0.0), (1.3, 0.0), (1.9, 1.0), (2.5, 1.0), (3.0, 0.0));
-        KeyAnim(sb, titleScale, "ScaleX", (0.0, 0.7), (1.3, 0.7), (1.9, 1.0), (3.0, 1.06));
-        KeyAnim(sb, titleScale, "ScaleY", (0.0, 0.7), (1.3, 0.7), (1.9, 1.0), (3.0, 1.06));
+        AddThemeIntroTitle(layer, sb, message, christmas: false, w);
 
         sb.Completed += (s, e) =>
         {

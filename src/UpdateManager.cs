@@ -103,8 +103,8 @@ namespace Resona
                                 // Les deux fichiers : on explique la difference. Recommande = celui qui correspond a l'installation actuelle.
                                 AddAssetInfo(primary!,
                                     Fr ? "Installateur (Setup)" : "Installer (Setup)",
-                                    Fr ? "Installation propre : mise \u00e0 jour sur place, d\u00e9sinstallation depuis Windows."
-                                       : "Clean install: updates in place, uninstall from Windows.",
+                                    Fr ? "Installation propre : t\u00e9l\u00e9chargement et installation automatiques, mise \u00e0 jour sur place, d\u00e9sinstallation depuis Windows."
+                                       : "Clean install: downloads and installs automatically, updates in place, uninstall from Windows.",
                                     installedWithSetup);
                                 AddAssetInfo(secondary,
                                     Fr ? "Version portable (zip)" : "Portable version (zip)",
@@ -151,7 +151,10 @@ namespace Resona
                             else if (primary != null)
                             {
                                 // Telechargement direct (choix de l'emplacement) + lien vers la page GitHub.
-                                dialog.PrimaryButtonText = Fr ? "T\u00e9l\u00e9charger directement" : "Download directly";
+                                bool primaryIsInstaller = string.Equals(Path.GetExtension(primary.Name), ".exe", StringComparison.OrdinalIgnoreCase);
+                                dialog.PrimaryButtonText = primaryIsInstaller
+                                    ? (Fr ? "T\u00e9l\u00e9charger et installer" : "Download and install")
+                                    : (Fr ? "T\u00e9l\u00e9charger directement" : "Download directly");
                                 dialog.DefaultButton = ContentDialogButton.Primary;
                             }
                             else
@@ -296,8 +299,202 @@ namespace Resona
         //  Telechargement direct (explorateur de fichiers -> enregistrement avec progression)
         // ------------------------------------------------------------------
 
+        // Dossier temporaire du setup telecharge : vide apres l'installation, et nettoye au demarrage de l'app par securite.
+        private static string UpdateCacheDir => Path.Combine(Path.GetTempPath(), "ResonaUpdate");
+
+        /// <summary>Supprime le setup telecharge s'il en reste un (installation terminee, annulee ou echouee). Ne leve jamais d'erreur.</summary>
+        public static void CleanupUpdateCache()
+        {
+            try
+            {
+                if (Directory.Exists(UpdateCacheDir)) Directory.Delete(UpdateCacheDir, true);
+            }
+            catch { /* fichier encore utilise (installation en cours) : ce sera refait au prochain lancement */ }
+        }
+
+        /// <summary>
+        /// Installateur (.exe) : telechargement dans un dossier temporaire (aucun choix d'emplacement), avec progression,
+        /// puis installation immediate : l'app se ferme, l'installateur met a jour sur place et relance Resona,
+        /// puis le setup telecharge est supprime.
+        /// </summary>
+        private static async Task DownloadAndInstallAsync(XamlRoot xamlRoot, UpdateAsset asset)
+        {
+            try
+            {
+                CleanupUpdateCache();
+                string dir = UpdateCacheDir;
+                Directory.CreateDirectory(dir);
+                string path = Path.Combine(dir, Path.GetFileName(asset.Name));
+
+                var statusText = new TextBlock
+                {
+                    Text = Fr ? "Pr\u00e9paration du t\u00e9l\u00e9chargement..." : "Preparing download...",
+                    TextWrapping = TextWrapping.Wrap
+                };
+                var progressBar = new ProgressBar { Minimum = 0, Maximum = 100, Value = 0, IsIndeterminate = true, MinWidth = 320 };
+                var panel = new StackPanel { Spacing = 12 };
+                panel.Children.Add(statusText);
+                panel.Children.Add(progressBar);
+
+                var progressDialog = new ContentDialog
+                {
+                    Title = Fr ? "T\u00e9l\u00e9chargement de la mise \u00e0 jour" : "Downloading the update",
+                    Content = panel,
+                    CloseButtonText = Fr ? "Annuler" : "Cancel",
+                    CenterCloseButton = true,
+                    XamlRoot = xamlRoot
+                };
+
+                using var cts = new CancellationTokenSource();
+                var opened = new TaskCompletionSource();
+                progressDialog.Opened += (s, e) => opened.TrySetResult();
+                progressDialog.CloseButtonClick += (s, e) => cts.Cancel();
+                var dialogTask = progressDialog.ShowAsync().AsTask();
+
+                bool completed = false;
+                bool cancelled = false;
+                string? error = null;
+
+                try
+                {
+                    using var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+                    http.DefaultRequestHeaders.UserAgent.TryParseAdd("Resona/1.0");
+                    using var response = await http.GetAsync(asset.Url, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                    response.EnsureSuccessStatusCode();
+
+                    long total = response.Content.Headers.ContentLength ?? asset.Size;
+                    using var input = await response.Content.ReadAsStreamAsync(cts.Token);
+                    using (var output = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+                    {
+                        var buffer = new byte[81920];
+                        long readTotal = 0;
+                        int read;
+                        var lastUiUpdate = Stopwatch.StartNew();
+                        while ((read = await input.ReadAsync(buffer.AsMemory(), cts.Token)) > 0)
+                        {
+                            await output.WriteAsync(buffer.AsMemory(0, read), cts.Token);
+                            readTotal += read;
+
+                            if (lastUiUpdate.ElapsedMilliseconds >= 100)
+                            {
+                                lastUiUpdate.Restart();
+                                if (total > 0)
+                                {
+                                    progressBar.IsIndeterminate = false;
+                                    progressBar.Value = Math.Min(100.0, readTotal * 100.0 / total);
+                                    statusText.Text = $"{readTotal / 1048576.0:0.#} / {total / 1048576.0:0.#} {(Fr ? "Mo" : "MB")}";
+                                }
+                                else
+                                {
+                                    statusText.Text = $"{readTotal / 1048576.0:0.#} {(Fr ? "Mo" : "MB")}";
+                                }
+                            }
+                        }
+                        await output.FlushAsync(cts.Token);
+                    }
+                    completed = true;
+                }
+                catch (OperationCanceledException) { cancelled = true; }
+                catch (Exception ex) { error = ex.Message; }
+                finally
+                {
+                    // On attend que la fenetre soit vraiment ouverte avant de la fermer (telechargement tres court).
+                    await Task.WhenAny(opened.Task, Task.Delay(2000));
+                    try { progressDialog.Hide(); } catch { }
+                    try { await dialogTask; } catch { }
+                }
+
+                if (!completed)
+                {
+                    CleanupUpdateCache();   // pas de fichier partiel laisse sur le disque
+                    if (!cancelled && error != null)
+                    {
+                        var errorDialog = new ContentDialog
+                        {
+                            Title = Fr ? "Erreur" : "Error",
+                            Content = (Fr ? "Le t\u00e9l\u00e9chargement a \u00e9chou\u00e9 : " : "The download failed: ") + error,
+                            CloseButtonText = "OK",
+                            CenterCloseButton = true,
+                            XamlRoot = xamlRoot
+                        };
+                        await errorDialog.ShowAsync();
+                    }
+                    return;
+                }
+
+                // Installation immediate. "start /wait" fait attendre cmd la fin de l'installateur, puis le dossier du setup est supprime
+                // et Resona est relance (depuis son dossier d'installation) : ca ne depend donc pas du contenu du setup telecharge.
+                // /SILENT : pas d'assistant (juste une petite fenetre de progression).
+                string relaunchTarget = IsInstalledWithSetup() && !string.IsNullOrEmpty(Environment.ProcessPath)
+                    ? Environment.ProcessPath
+                    : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Resona", "Resona.exe");
+                try
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "cmd.exe",
+                        Arguments = $"/c \"start \"\" /wait \"{path}\" /SILENT /NORESTART /CLOSEAPPLICATIONS & rd /s /q \"{dir}\" & if exist \"{relaunchTarget}\" start \"\" \"{relaunchTarget}\"\"",
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    });
+                }
+                catch (Exception ex)
+                {
+                    Resona.Services.LogService.Write("Update", ex, "Lancement de l'installateur");
+                    CleanupUpdateCache();
+                    var errorDialog = new ContentDialog
+                    {
+                        Title = Fr ? "Erreur" : "Error",
+                        Content = (Fr ? "Impossible de lancer l'installation : " : "Could not start the installation: ") + ex.Message,
+                        CloseButtonText = "OK",
+                        CenterCloseButton = true,
+                        XamlRoot = xamlRoot
+                    };
+                    await errorDialog.ShowAsync();
+                    return;
+                }
+
+                QuitForUpdate();
+            }
+            catch (Exception ex)
+            {
+                CleanupUpdateCache();
+                try
+                {
+                    var errorDialog = new ContentDialog
+                    {
+                        Title = Fr ? "Erreur" : "Error",
+                        Content = (Fr ? "Impossible de t\u00e9l\u00e9charger la mise \u00e0 jour : " : "Could not download the update: ") + ex.Message,
+                        CloseButtonText = "OK",
+                        CenterCloseButton = true,
+                        XamlRoot = xamlRoot
+                    };
+                    await errorDialog.ShowAsync();
+                }
+                catch { }
+            }
+        }
+
+        // Ferme vraiment l'app (pas de reduction dans la zone de notification) pour laisser l'installateur remplacer les fichiers.
+        private static void QuitForUpdate()
+        {
+            try { App.MainWindowInstance?.StopUiTimersForExit(); } catch { }
+            try { App.Settings.SaveSync(); } catch { }
+            try { App.TrayIcon?.Dispose(); } catch { }
+            try { App.FolderWatcher?.Dispose(); } catch { }
+            try { App.AudioEngine?.Dispose(); } catch { }
+            Application.Current.Exit();
+        }
+
         private static async Task DownloadAssetAsync(XamlRoot xamlRoot, UpdateAsset asset)
         {
+            // Installateur (.exe) : telechargement + installation directs, sans choisir d'emplacement.
+            if (string.Equals(Path.GetExtension(asset.Name), ".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                await DownloadAndInstallAsync(xamlRoot, asset);
+                return;
+            }
+
             Windows.Storage.StorageFile? file = null;
             try
             {

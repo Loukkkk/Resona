@@ -60,6 +60,7 @@ public sealed partial class SettingsPage
 
     private bool _catLoadedHooked;
     private CheckBox? _catQueueBox;
+    private CheckBox? _catListenBox;
 
     private void InitCategoryReorder()
     {
@@ -139,6 +140,26 @@ public sealed partial class SettingsPage
         _catQueueBox = queueBox;
         checks = checks.Append((Key: "queue", Box: queueBox)).ToArray();
 
+        // Ecoute a deux : meme principe que la file d'attente (case creee ici, ordre et visibilite geres comme les autres categories).
+        var listenBox = new CheckBox
+        {
+            IsChecked = App.Settings.Current.ShowListenCategory,
+            VerticalAlignment = VerticalAlignment.Center,
+            FontSize = refBox.FontSize,
+            Foreground = refBox.Foreground
+        };
+        if (refBox.Style != null) listenBox.Style = refBox.Style;
+        RoutedEventHandler onListenChanged = (s, e) =>
+        {
+            App.Settings.Current.ShowListenCategory = listenBox.IsChecked == true;
+            _ = App.Settings.SaveAsync();
+            App.MainWindowInstance?.RefreshNavCategories();
+        };
+        listenBox.Checked += onListenChanged;
+        listenBox.Unchecked += onListenChanged;
+        _catListenBox = listenBox;
+        checks = checks.Append((Key: "listen", Box: listenBox)).ToArray();
+
         panel.Children.Clear();
         panel.Spacing = 8;
         Brush fg = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
@@ -216,6 +237,7 @@ public sealed partial class SettingsPage
     {
         if (_catHint == null) return;
         if (_catQueueBox != null) _catQueueBox.Content = Strings.Current.IsFr ? "File d'attente" : "Queue";
+        if (_catListenBox != null) _catListenBox.Content = Strings.Current.IsFr ? "À deux" : "Together";   // meme libelle que dans le volet
         _catHint.Text = Strings.Current.IsFr
             ? "Maintenez la poignée à gauche d'une catégorie et glissez-la pour changer son ordre dans le volet."
             : "Hold the handle on the left of a category and drag it to change its order in the side pane.";

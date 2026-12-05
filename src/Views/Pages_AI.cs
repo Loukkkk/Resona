@@ -12,6 +12,8 @@ namespace Resona.Views;
 
 public sealed partial class AlbumsPage : Page
 {
+    private void ApplyAiVisibility() { if (AICleanupBtn != null) AICleanupBtn.Visibility = App.Settings.Current.AIEnabled ? Visibility.Visible : Visibility.Collapsed; }
+
     private async void AICleanupBtn_Click(object sender, RoutedEventArgs e)
     {
         var items = _library
@@ -36,6 +38,8 @@ public sealed partial class AlbumsPage : Page
 
 public sealed partial class ArtistsPage : Page
 {
+    private void ApplyAiVisibility() { if (AICleanupBtn != null) AICleanupBtn.Visibility = App.Settings.Current.AIEnabled ? Visibility.Visible : Visibility.Collapsed; }
+
     private async void AICleanupBtn_Click(object sender, RoutedEventArgs e)
     {
         var items = _library
@@ -60,6 +64,8 @@ public sealed partial class ArtistsPage : Page
 
 public sealed partial class GenresPage : Page
 {
+    private void ApplyAiVisibility() { if (AICleanupBtn != null) AICleanupBtn.Visibility = App.Settings.Current.AIEnabled ? Visibility.Visible : Visibility.Collapsed; }
+
     private async void AICleanupBtn_Click(object sender, RoutedEventArgs e)
     {
         var items = _library.Select(t => $"{t.Artist} - {t.Title}").Distinct().ToList();
@@ -78,6 +84,10 @@ public sealed partial class GenresPage : Page
 
 public static class AIHelper
 {
+    /// <summary>Declenche quand l'option IA change dans les parametres : les pages (gardees en memoire) remettent a jour leurs boutons sans relancer l'app.</summary>
+    public static event Action? EnabledChanged;
+    public static void NotifyEnabledChanged() => EnabledChanged?.Invoke();
+
     private static bool _isDialogShowing = false;
 
     /// <summary>

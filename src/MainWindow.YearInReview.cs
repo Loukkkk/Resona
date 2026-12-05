@@ -188,6 +188,8 @@ public sealed partial class MainWindow
                 CloseButtonText = YL("Plus tard", "Later"),
                 DefaultButton = ContentDialogButton.Primary
             };
+            // Les 3 boutons se partagent la largeur de la boite : par defaut (548 px max) "Ne plus me le proposer" etait coupe.
+            dialog.Resources["ContentDialogMaxWidth"] = 720.0;
             try
             {
                 return await dialog.ShowAsync();

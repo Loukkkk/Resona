@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Version>4.0.0</Version>
-    <AssemblyVersion>4.0.0.0</AssemblyVersion>
-    <FileVersion>4.0.0.0</FileVersion>
+    <Version>5.0.0</Version>
+    <AssemblyVersion>5.0.0.0</AssemblyVersion>
+    <FileVersion>5.0.0.0</FileVersion>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetFramework>net11.0-windows10.0.19041.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>Resona</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -17,6 +17,14 @@
     <EnableMsixTooling>true</EnableMsixTooling>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+
+    <!-- .NET est embarque dans toutes les versions compilees (Debug / Release, x86 / x64 / ARM64) : rien a installer chez l'utilisateur. -->
+    <SelfContained>true</SelfContained>
+    <!-- Un .NET embarque est propre a une architecture : elle est deduite de la plateforme choisie (si elle n'est pas deja imposee, ex. -r win-x64). -->
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' And ('$(Platform)' == 'x86' Or '$(Platform)' == 'x64' Or '$(Platform)' == 'ARM64')">win-$(Platform.ToLowerInvariant())</RuntimeIdentifier>
+
+    <!-- Un paquet NuGet ne peut pas ajouter un framework entier a l'app (NAudio.WinForms ajoutait Windows Forms, une trentaine de Mo). -->
+    <DisableTransitiveFrameworkReferences>true</DisableTransitiveFrameworkReferences>
 
     <!-- Démarrage rapide -->
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
@@ -33,22 +41,70 @@
     <Content Include="icon.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <!-- Code du serveur de presence : embarque pour que l'app puisse le deployer elle-meme sur Cloudflare (sans Node.js ni wrangler). -->
+    <EmbeddedResource Include="..\server\presence\src\index.js" LogicalName="presence-worker.js" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="DiscordRichPresence" Version="1.6.1.70" />
     <PackageReference Include="H.NotifyIcon.WinUI" Version="2.1.4" />
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.4.0" />
+    <!-- Windows App SDK : seuls les sous-paquets utiles sont references.
+         ATTENTION : cela ne retire PAS les fichiers d'IA locale (onnxruntime, DirectML...) : le mode .NET embarque recopie tout le runtime Windows App SDK.
+         Ces fichiers sont donc supprimes par les etapes RemoveWindowsAi... en bas de ce fichier.
+         Le paquet global reste cite avec ExcludeAssets="all" car H.NotifyIcon.WinUI en depend (sinon une ancienne version serait reprise).
+         A chaque mise a jour, changer le numero de version sur toutes ces lignes. -->
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" ExcludeAssets="all" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Base" Version="2.7.0" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="2.7.0" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="2.7.0" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.0" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.DWrite" Version="2.7.0" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.7.0" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Widgets" Version="2.7.0" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.4654" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.2.2" />
     <PackageReference Include="CommunityToolkit.WinUI.Controls.Segmented" Version="8.1.240916" />
     <PackageReference Include="NAudio" Version="2.2.1" />
+    <!-- Module Windows Forms de NAudio : non utilise, et il embarquait tout Windows Forms (voir DisableTransitiveFrameworkReferences). -->
+    <PackageReference Include="NAudio.WinForms" Version="2.2.1" ExcludeAssets="all" />
     <PackageReference Include="Concentus" Version="2.2.2" />
     <PackageReference Include="Concentus.OggFile" Version="1.0.7" />
+    <PackageReference Include="SIPSorcery" Version="10.0.17" />
     <PackageReference Include="TagLibSharp" Version="2.3.0" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.12" />
-    <PackageReference Include="System.Drawing.Common" Version="10.0.12" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
+    <PackageReference Include="System.Drawing.Common" Version="11.0.0" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="11.0.0" />
   </ItemGroup>
+
+  <!-- IA locales de Windows (non utilisees par Resona) : ~55 Mo. Seuls les fichiers NATIFS sont retires (onnxruntime, DirectML, recherche semantique,
+       Windows.AI.*) : les petits assemblies .NET / .winmd restent, ils ne sont charges que si une API d'IA est appelee.
+       Trois filets : liste de publication, dossier de sortie apres compilation, dossier publish final. -->
+  <PropertyGroup>
+    <WindowsAiNativeRegex>^(onnxruntime|DirectML|NPUDetect)\.dll$|^Microsoft\.Asg\.SemanticIndex\..*\.dll$|^Microsoft\.Windows\.AI\.(AICapabilities|ContentSafety|Imaging|MachineLearning|Search\.Experimental|Text|Video)\.dll$|^Microsoft\.Windows\.Search\.dll$</WindowsAiNativeRegex>
+  </PropertyGroup>
+
+  <Target Name="RemoveWindowsAiFromPublishList" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <_WindowsAiPublishFile Include="@(ResolvedFileToPublish)" Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Filename)%(Extension)', '$(WindowsAiNativeRegex)', System.Text.RegularExpressions.RegexOptions.IgnoreCase))" />
+      <ResolvedFileToPublish Remove="@(_WindowsAiPublishFile)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="RemoveWindowsAiFromOutput" AfterTargets="Build">
+    <ItemGroup>
+      <_WindowsAiOutFile Include="$(OutDir)onnxruntime.dll;$(OutDir)DirectML.dll;$(OutDir)NPUDetect.dll;$(OutDir)Microsoft.Asg.SemanticIndex.*.dll;$(OutDir)Microsoft.Windows.Search.dll" />
+      <_WindowsAiOutFile Include="$(OutDir)Microsoft.Windows.AI.AICapabilities.dll;$(OutDir)Microsoft.Windows.AI.ContentSafety.dll;$(OutDir)Microsoft.Windows.AI.Imaging.dll;$(OutDir)Microsoft.Windows.AI.MachineLearning.dll;$(OutDir)Microsoft.Windows.AI.Search.Experimental.dll;$(OutDir)Microsoft.Windows.AI.Text.dll;$(OutDir)Microsoft.Windows.AI.Video.dll" />
+    </ItemGroup>
+    <Delete Files="@(_WindowsAiOutFile)" ContinueOnError="true" />
+  </Target>
+
+  <Target Name="RemoveWindowsAiFromPublishDir" AfterTargets="Publish">
+    <ItemGroup>
+      <_WindowsAiPublishedFile Include="$(PublishDir)onnxruntime.dll;$(PublishDir)DirectML.dll;$(PublishDir)NPUDetect.dll;$(PublishDir)Microsoft.Asg.SemanticIndex.*.dll;$(PublishDir)Microsoft.Windows.Search.dll" />
+      <_WindowsAiPublishedFile Include="$(PublishDir)Microsoft.Windows.AI.AICapabilities.dll;$(PublishDir)Microsoft.Windows.AI.ContentSafety.dll;$(PublishDir)Microsoft.Windows.AI.Imaging.dll;$(PublishDir)Microsoft.Windows.AI.MachineLearning.dll;$(PublishDir)Microsoft.Windows.AI.Search.Experimental.dll;$(PublishDir)Microsoft.Windows.AI.Text.dll;$(PublishDir)Microsoft.Windows.AI.Video.dll" />
+    </ItemGroup>
+    <Delete Files="@(_WindowsAiPublishedFile)" ContinueOnError="true" />
+  </Target>
 
 </Project>
 

@@ -128,6 +128,13 @@ public partial class App : Application
 
         _ = Cache.InitializeAsync();
 
+        // Ecoute a deux : presence des amis (uniquement si l'utilisateur l'a activee), en arriere-plan.
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            try { Social.FriendsService.Instance.StartIfEnabled(); }
+            catch (Exception ex) { LogService.Write("Listen", ex, "Demarrage de la presence"); }
+        });
+
         // 🌟 Démarrage minimisé 🌟
         bool isAutostart = Environment.GetCommandLineArgs().Contains("--autostart");
         if (isAutostart && Settings.Current.StartMinimized && Settings.Current.MinimizeToTrayOnClose)
@@ -139,6 +146,9 @@ public partial class App : Application
 
         // 🌟 Démarrage avec Windows 🌟
         ApplyStartWithWindowsSetting();
+
+        // Setup de mise a jour telecharge par l'app : supprime s'il en reste un (installation terminee, annulee ou echouee).
+        _ = System.Threading.Tasks.Task.Run(UpdateManager.CleanupUpdateCache);
 
         // Integration a Windows (types de fichiers audio, menu "Ouvrir avec Resona") : en arriere-plan, sans ralentir le demarrage.
         _ = System.Threading.Tasks.Task.Run(() =>
@@ -232,6 +242,7 @@ public partial class App : Application
                 }
                 else if (cmd == 2)
                 {
+                    MainWindowInstance?.StopUiTimersForExit();
                     TrayIcon?.Dispose();
                     TrayIcon = null;
                     FolderWatcher?.Dispose();

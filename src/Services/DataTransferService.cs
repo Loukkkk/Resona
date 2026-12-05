@@ -640,7 +640,11 @@ public static class DataTransferService
 
                         if (any) { changed.Add(t); report.DisplayEditsApplied++; }
                     }
-                    if (changed.Count > 0) await App.Cache.UpsertTracksBatchedAsync(changed);
+                    if (changed.Count > 0)
+                    {
+                        await App.Cache.UpsertTracksBatchedAsync(changed);
+                        App.MainWindowInstance?.ApplyImportedTrackData(changed);   // bibliotheque deja chargee : memes valeurs que la base
+                    }
                 }
             }
         }
@@ -749,7 +753,11 @@ public static class DataTransferService
                     t.LyricsSynced = item.Synced;
                     changed.Add(t);
                 }
-                if (changed.Count > 0) await App.Cache.UpsertTracksBatchedAsync(changed);
+                if (changed.Count > 0)
+                {
+                    await App.Cache.UpsertTracksBatchedAsync(changed);
+                    App.MainWindowInstance?.ApplyImportedTrackData(changed);
+                }
                 report.LyricsApplied = changed.Count;
 
                 // Paroles choisies a la main : un choix deja fait sur ce PC est conserve, on ne complete que les titres sans choix.

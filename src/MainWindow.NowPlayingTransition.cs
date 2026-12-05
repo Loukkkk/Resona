@@ -150,6 +150,11 @@ public sealed partial class MainWindow
     // tombait en meme temps sur le thread UI (creation de la page grosse cover, navigation...).
     private void AddPlayerCoverCollapseAnimations(Storyboard sb, bool collapse, TimeSpan begin, TimeSpan duration)
     {
+        // Les animations gardees par les transitions de changement de son (fondu de la cover, adaptation de la barre) laissent la place a celle-ci.
+        ReleaseFadeHold(NowPlayingCoverBorder);
+        ReleaseProgressAdaptHold();
+        _barAdaptSuppressUntil = Environment.TickCount64 + 600;
+
         double textLeftBefore = 0, rowWidthBefore = 0;
         bool measured = false;
         try

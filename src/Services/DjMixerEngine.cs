@@ -32,6 +32,12 @@ public sealed class DjMixerEngine : IDisposable
     private readonly SafetyLimiterSampleProvider _final;
     private WasapiOut? _wasapi;
     private readonly object _outLock = new();
+    // Suivi du peripherique de sortie Windows (meme principe que AudioEngineService) : un flux WASAPI reste lie au peripherique ouvert,
+    // donc quand le peripherique par defaut change on recree la sortie sur le nouveau. Le moteur gere lui-meme pause / position : rien a restaurer.
+    private string? _deviceId;
+    private MMDeviceEnumerator? _deviceWatcher;
+    private DeviceChangeClient? _deviceClient;
+    private int _deviceChangeToken;
 
     private DjDeck? _a;            // piste en cours (sortante pendant un mix)
     private DjDeck? _b;            // piste entrante (en attente ou en cours de mix)
@@ -75,7 +81,7 @@ public sealed class DjMixerEngine : IDisposable
             var bands = App.Settings.Current.EqualizerBands;
             for (int i = 0; i < bands.Length && i < 10; i++) _eq.SetBand(i, (float)bands[i]);
         }
-        _final = new SafetyLimiterSampleProvider(_eq);
+        _final = new SafetyLimiterSampleProvider(new CrossfeedSampleProvider(_eq));
     }
 
     // ───────── Etat expose a AudioEngineService (sans verrou) ─────────
@@ -86,6 +92,7 @@ public sealed class DjMixerEngine : IDisposable
     public TimeSpan CurrentPosition => TimeSpan.FromSeconds(Volatile.Read(ref _pPos));
     public float RmsLevel => _rms.CurrentRms;
     public float BassLevel => _rms.CurrentBass;
+    public RmsCaptureSampleProvider RmsCapture => _rms;
 
     private DjDeck? Shown => _b ?? _a;
 
@@ -217,17 +224,155 @@ public sealed class DjMixerEngine : IDisposable
         try { w?.Dispose(); } catch { }
     }
 
-    public void Dispose() => Stop();
+    // Fermer un decodeur peut prendre plusieurs ms : on le fait hors du thread audio et hors du verrou _gate (le thread audio attend ce verrou
+    // a chaque bloc, un blocage plus long que le tampon de sortie = craquement). La platine n'est plus referencee par le moteur a ce stade.
+    private static void DisposeOffThread(DjDeck? d)
+    {
+        if (d == null) return;
+        _ = Task.Run(() => { try { d.Dispose(); } catch { } });
+    }
+
+    public void Dispose()
+    {
+        StopDeviceWatcher();
+        Stop();
+    }
 
     private void EnsureOutput()
     {
         lock (_outLock)
         {
             if (_wasapi != null) return;
-            var w = new WasapiOut(AudioClientShareMode.Shared, true, 100);
+            _wasapi = OpenOutputLocked();
+        }
+    }
+
+    /// <summary>Ouvre la sortie sur le peripherique par defaut ACTUEL (explicite, pas le constructeur sans peripherique) et memorise son identifiant. A appeler sous _outLock.</summary>
+    private WasapiOut OpenOutputLocked()
+    {
+        EnsureDeviceWatcher();
+        using var en = new MMDeviceEnumerator();
+        var device = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+        _deviceId = device.ID;
+        var w = new WasapiOut(device, AudioClientShareMode.Shared, true, AudioOutputConfig.SharedLatencyMs);
+        try
+        {
             w.Init(new SampleToWaveProvider(_final));
+            HookStopped(w);
             w.Play();
-            _wasapi = w;
+        }
+        catch { try { w.Dispose(); } catch { } throw; }
+        return w;
+    }
+
+    // ───────── Suivi du peripherique de sortie Windows ─────────
+
+    private sealed class DeviceChangeClient : NAudio.CoreAudioApi.Interfaces.IMMNotificationClient
+    {
+        private readonly DjMixerEngine _owner;
+        public DeviceChangeClient(DjMixerEngine owner) => _owner = owner;
+
+        public void OnDeviceStateChanged(string deviceId, DeviceState newState)
+        {
+            if (newState != DeviceState.Active) _owner.ScheduleDeviceRebuild(false);
+        }
+        public void OnDeviceAdded(string pwstrDeviceId) { }
+        public void OnDeviceRemoved(string deviceId) => _owner.ScheduleDeviceRebuild(false);
+        public void OnDefaultDeviceChanged(DataFlow flow, Role role, string defaultDeviceId)
+        {
+            if (flow == DataFlow.Render && (role == Role.Multimedia || role == Role.Console))
+            {
+                LogService.Write("DJ", $"Peripherique par defaut change (role {role}) : {defaultDeviceId}");
+                _owner.ScheduleDeviceRebuild(false);
+            }
+        }
+        public void OnPropertyValueChanged(string pwstrDeviceId, PropertyKey key) { }
+    }
+
+    private void EnsureDeviceWatcher()
+    {
+        if (_deviceWatcher != null) return;
+        try
+        {
+            _deviceWatcher = new MMDeviceEnumerator();
+            _deviceClient = new DeviceChangeClient(this);
+            _deviceWatcher.RegisterEndpointNotificationCallback(_deviceClient);
+        }
+        catch (Exception ex)
+        {
+            LogService.Write("DJ", ex, "Suivi du peripherique de sortie : enregistrement impossible");
+            _deviceWatcher = null;
+            _deviceClient = null;
+        }
+    }
+
+    private void StopDeviceWatcher()
+    {
+        try { if (_deviceWatcher != null && _deviceClient != null) _deviceWatcher.UnregisterEndpointNotificationCallback(_deviceClient); } catch { }
+        try { _deviceWatcher?.Dispose(); } catch { }
+        _deviceWatcher = null;
+        _deviceClient = null;
+    }
+
+    private void ScheduleDeviceRebuild(bool force)
+    {
+        // Windows envoie plusieurs notifications d'affilee (Console, Multimedia, Communications...) : on regroupe.
+        int token = Interlocked.Increment(ref _deviceChangeToken);
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(500);
+            if (token != Volatile.Read(ref _deviceChangeToken)) return;
+            RebuildOutput(force);
+        });
+    }
+
+    private void HookStopped(WasapiOut w)
+    {
+        // AUDCLNT_E_DEVICE_INVALIDATED : peripherique debranche / desactive en pleine lecture. Pas de verrou ici : ce handler peut etre appele
+        // par le thread de lecture pendant qu'un autre thread attend sa fin (Stop) sous _outLock.
+        w.PlaybackStopped += (s, e) =>
+        {
+            if (e.Exception is System.Runtime.InteropServices.COMException ce
+                && unchecked((uint)ce.HResult) == 0x88890004u
+                && ReferenceEquals(w, Volatile.Read(ref _wasapi)))
+                ScheduleDeviceRebuild(true);
+        };
+    }
+
+    private void RebuildOutput(bool force)
+    {
+        try
+        {
+            WasapiOut? old;
+            lock (_outLock)
+            {
+                old = _wasapi;
+                if (old == null) return;   // rien ne joue : le prochain EnsureOutput ouvrira directement le bon peripherique
+                string? newId = null;
+                try
+                {
+                    using var en = new MMDeviceEnumerator();
+                    using var d = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                    newId = d.ID;
+                }
+                catch { }
+                if (!force && newId != null && newId == _deviceId) return;
+                LogService.Write("DJ", $"Changement de peripherique de sortie : {_deviceId} -> {newId} (force={force})");
+                _wasapi = null;
+            }
+            // Arret de l'ancienne sortie HORS verrou (Stop attend la fin du thread de lecture).
+            try { old.Stop(); } catch { }
+            try { old.Dispose(); } catch { }
+            // Si entre-temps le moteur a ete arrete (Stop), on ne rouvre pas de sortie inutile.
+            if (!_pActive) return;
+            lock (_outLock)
+            {
+                if (_wasapi == null) _wasapi = OpenOutputLocked();
+            }
+        }
+        catch (Exception ex)
+        {
+            LogService.Write("DJ", ex, "Changement de peripherique de sortie");
         }
     }
 
@@ -300,14 +445,14 @@ public sealed class DjMixerEngine : IDisposable
 
         lock (_gate)
         {
-            if (req != _req) { deck.Dispose(); return; }
+            if (req != _req) { DisposeOffThread(deck); return; }
             if (_seekPending is TimeSpan sp)
             {
                 _seekPending = null;
                 deck.Rebuild(Math.Clamp(sp.TotalSeconds, 0, Math.Max(0, deck.Total.TotalSeconds - 0.05)), false, 1.0);
             }
             _dispTrack = null;
-            _a?.Dispose(); _b?.Dispose();
+            DisposeOffThread(_a); DisposeOffThread(_b);
             _a = deck; _b = null; _mixActive = false;
             _paused = startPaused;
             _pauseGain = startPaused ? 0f : 1f;
@@ -331,7 +476,7 @@ public sealed class DjMixerEngine : IDisposable
         _seekPending = null;
         double t = Math.Clamp(sp.TotalSeconds, 0, Math.Max(0, b.Total.TotalSeconds - 0.05));
         b.Rebuild(t, false, 1.0);
-        _a?.Dispose();
+        DisposeOffThread(_a);
         _a = b; _b = null; _mixActive = false;
         _fadeIn = 240; _endRaised = false; _recoverTries = 0; _dispTrack = null;
         PublishLocked();
@@ -358,8 +503,8 @@ public sealed class DjMixerEngine : IDisposable
             // Une transition deja en attente / en cours est consolidee avant d'en planifier une autre.
             if (_b != null)
             {
-                if (_mixActive) { _a!.Dispose(); _a = _b; }
-                else _b.Dispose();
+                if (_mixActive) { DisposeOffThread(_a); _a = _b; }
+                else DisposeOffThread(_b);
                 _b = null; _mixActive = false;
                 PublishLocked();
             }
@@ -413,7 +558,7 @@ public sealed class DjMixerEngine : IDisposable
                 if (req != _req || _a == null)
                 {
                     if (req == _req) { _dispTrack = null; PublishLocked(); }
-                    fb.Dispose();
+                    DisposeOffThread(fb);
                     return;
                 }
                 if (TrySeekSwapLocked(fb)) return;
@@ -433,7 +578,7 @@ public sealed class DjMixerEngine : IDisposable
             if (req != _req || _a != a || a.Ended)
             {
                 if (req == _req) { _dispTrack = null; PublishLocked(); }
-                b.Dispose();
+                DisposeOffThread(b);
                 return;
             }
             if (TrySeekSwapLocked(b)) return;
@@ -746,7 +891,7 @@ public sealed class DjMixerEngine : IDisposable
                     if (_mixPos >= _mixFrames)
                     {
                         // Mix termine : la piste entrante devient la piste courante.
-                        a.Dispose();
+                        DisposeOffThread(a);
                         _a = _b; _b = null; _mixActive = false;
                         _a!.Xo.Reset();
                         _endRaised = false;

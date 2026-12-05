@@ -1,9 +1,13 @@
 ; Script Inno Setup de Resona.
 ; Compile automatiquement par le workflow GitHub (.github/workflows/build.yml), qui passe ces variables :
-;   /DAppVersion=3.2.0   /DSourceDir=<dossier de publication>   /DOutputName=<nom du .exe genere>
+;   /DAppVersion=4.1.0   /DSourceDir=<dossier de publication>   /DOutputName=<nom du .exe genere>
 
 #ifndef SourceDir
-  #define SourceDir "..\src\bin\x64\Release\net10.0-windows10.0.19041.0\win-x64\publish"
+  #define SourceDir AddBackslash(SourcePath) + "..\src\bin\x64\Release\net11.0-windows10.0.19041.0\win-x64\publish"
+#endif
+; L'installateur doit embarquer .NET : on refuse de compiler un setup a partir d'un dossier qui ne le contient pas.
+#if !FileExists(AddBackslash(SourceDir) + "coreclr.dll")
+  #error .NET est absent de SourceDir (ou le dossier est introuvable) : publiez l'application en Release x64 avant de compiler l'installateur.
 #endif
 #ifndef AppVersion
   ; Pas de version fournie (compilation a la main) : on la lit dans Resona.exe (donc dans le .csproj), jamais "0.0.0".

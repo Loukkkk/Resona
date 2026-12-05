@@ -317,6 +317,8 @@ public sealed partial class SettingsPage : Page
 
 		NormalizationSwitch.IsOn = current.NormalizationEnabled;
 		WeightedShuffleSwitch.IsOn = current.WeightedShuffleEnabled;
+		AutoTagQualitySwitch.IsOn = current.AutoTagHighQuality;
+		ShowAllCoversSwitch.IsOn = current.ShowAllCovers;
 		LyricsSwitch.IsOn = current.LyricsEnabled;
 		TranslateLyricsSwitch.IsOn = current.TranslateLyricsEnabled;
 		CoverSwitch.IsOn = current.AutoFetchMissingCovers;
@@ -356,6 +358,8 @@ public sealed partial class SettingsPage : Page
 		GrainSwitch.IsOn = current.GrainEnabled;
 		GrainAmountSlider.Value = Math.Clamp(current.GrainAmount, 5, 100);
 		GrainAmountPanel.Visibility = current.GrainEnabled ? Visibility.Visible : Visibility.Collapsed;
+		GrainAnimatedSwitch.IsOn = current.GrainAnimated;
+		UpdateGrainAnimatedAvailability();
 		UpdatePresetsPanelVisibility(current.Backdrop);
 		GradientOverflowSwitch.IsOn = current.PlayerGradientOverflowEnabled;
 		PlayerGradientSwitch.IsOn = current.PlayerGradientEnabled;
@@ -383,6 +387,9 @@ public sealed partial class SettingsPage : Page
         PartyModeSwitch.IsOn = current.PartyModeEnabled;
         UpdatePartyModeUi();
         InitDuckingUi();
+        CrossfeedSwitch.IsOn = current.CrossfeedEnabled;
+        CrossfeedPanel.Visibility = current.CrossfeedEnabled ? Visibility.Visible : Visibility.Collapsed;
+        CrossfeedAmountSlider.Value = Math.Clamp(current.CrossfeedAmount, 0, 100);
 
 		EqualizerSwitch.IsOn = current.EqualizerEnabled;
 		if (EqualizerBandsPanel != null)
@@ -423,16 +430,6 @@ public sealed partial class SettingsPage : Page
 		AIEnabledSwitch.IsOn = current.AIEnabled;
 		UpNextToggle.IsOn = current.EnableUpNextPanel;
 		_isLoading = false;
-	}
-
-	private void NormalizationGainSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
-	{
-		if (!_isLoading)
-		{
-			App.Settings.Current.NormalizationMaxGain = e.NewValue;
-			App.Settings.SaveAsync();
-			App.MainWindowInstance?.InvalidateNormalizationAndReanalyze();
-		}
 	}
 
 		private static string FormatHint(DownloadFormat fmt)
@@ -541,7 +538,7 @@ public sealed partial class SettingsPage : Page
 	private static Color AccentOrDefault(string? hex)
 		=> CustomTheme.IsValidHex(hex) ? ColorFromHex(hex!) : ColorFromHex("#7C5CFF");
 
-	private static ColorPicker MakeColorPicker(Color initial)
+	private static ColorPicker MakeColorPicker(Color initial, bool allowWhite = false)
 	{
 		// MinSaturation coupe le spectre lui-meme : on ne PEUT plus atteindre la zone "trop blanche" (le bas du graphique).
 		// Avant, je laissais le curseur y aller puis je le replacais : colle au bord, la teinte etait perdue (blanc pur = pas de teinte)
@@ -554,10 +551,12 @@ public sealed partial class SettingsPage : Page
 			IsAlphaEnabled = false,
 			IsMoreButtonVisible = true,
 			IsHexInputVisible = true,
-			MinSaturation = (int)Math.Round(CustomTheme.MinPickerSaturation * 100.0)
+			MinSaturation = allowWhite ? 0 : (int)Math.Round(CustomTheme.MinPickerSaturation * 100.0)
 		};
 		// Couleur de depart (ex. ancien blanc pur enregistre) ramenee dans la plage autorisee, sinon le selecteur peut refuser.
-		var start = CustomTheme.LimitWhiteness(ToHex(initial), CustomTheme.HueOf(ToHex(initial)));
+		(string Hex, double Hue, bool Changed) start = allowWhite
+			? (ToHex(initial), 0.0, false)   // couleurs de degrade : blanc pur autorise, on garde la couleur telle quelle
+			: CustomTheme.LimitWhiteness(ToHex(initial), CustomTheme.HueOf(ToHex(initial)));
 		picker.Color = start.Changed ? ColorFromHex(start.Hex) : initial;
 		LocalizeColorNameTooltip(picker);
 		return picker;
@@ -728,11 +727,28 @@ public sealed partial class SettingsPage : Page
 		if (!_customApplyTimer.IsRunning) _customApplyTimer.Start();   // pas de Stop/Start : sinon aucun apercu tant que ca bouge
 	}
 
+	private void GrainAnimatedSwitch_Toggled(object sender, RoutedEventArgs e)
+	{
+		if (_isLoading) return;
+		App.Settings.Current.GrainAnimated = GrainAnimatedSwitch.IsOn;
+		_ = App.Settings.SaveAsync();
+		App.MainWindowInstance?.ApplyGrain();
+	}
+
+	// Le grain anime n'a de sens que si le grain est active : sinon l'option est grisee (comme le debordement du gradient).
+	private void UpdateGrainAnimatedAvailability()
+	{
+		bool grainOn = GrainSwitch.IsOn;
+		SetToggleAvailable(GrainAnimatedSwitch, grainOn);
+		GrainAnimatedHint.Opacity = grainOn ? 0.6 : 0.3;
+	}
+
 	private void GrainSwitch_Toggled(object sender, RoutedEventArgs e)
 	{
 		if (_isLoading) return;
 		App.Settings.Current.GrainEnabled = GrainSwitch.IsOn;
 		GrainAmountPanel.Visibility = GrainSwitch.IsOn ? Visibility.Visible : Visibility.Collapsed;
+		UpdateGrainAnimatedAvailability();
 		_ = App.Settings.SaveAsync();
 		App.MainWindowInstance?.ApplyGrain();
 	}
@@ -814,24 +830,16 @@ public sealed partial class SettingsPage : Page
 		var cur = App.Settings.Current;
 		if (index < 0 || index >= cur.CustomGradientColors.Count) return;
 		var flyout = new Flyout { Placement = FlyoutPlacementMode.Bottom };
-		var picker = MakeColorPicker(AccentOrDefault(cur.CustomGradientColors[index]));
-		double lastHue = CustomTheme.HueOf(cur.CustomGradientColors[index]);
+		var picker = MakeColorPicker(AccentOrDefault(cur.CustomGradientColors[index]), allowWhite: true);   // blanc pur autorise pour les couleurs de degrade
+		double lastHue = 0;   // plus de limite "pas trop blanc" pour les couleurs de degrade (voir MakeColorPicker allowWhite)
 		bool adjusting = false;
 		picker.ColorChanged += (s, e) =>
 		{
 			if (adjusting) return;
 			var c = App.Settings.Current;
 			if (index >= c.CustomGradientColors.Count) return;
-			// Meme limite "pas trop blanc" que pour la couleur principale.
-			var limited = CustomTheme.LimitWhiteness(ToHex(e.NewColor), lastHue);
-			lastHue = limited.Hue;
+			// Pas de limite "pas trop blanc" ici (contrairement a la couleur principale) : le blanc pur est autorise.
 			Color chosen = e.NewColor;
-			if (limited.Changed)
-			{
-				chosen = ColorFromHex(limited.Hex);
-				adjusting = true;
-				try { picker.Color = chosen; } finally { adjusting = false; }
-			}
 			c.CustomGradientColors[index] = ToHex(chosen);
 			swatchBrush.Color = chosen;
 			ScheduleCustomThemeApply();
@@ -1021,6 +1029,34 @@ public sealed partial class SettingsPage : Page
 			{
 				App.MainWindowInstance?.AnalyzeWholeLibraryInBackground();
 			}
+		}
+	}
+
+	private async void ShowAllCoversSwitch_Toggled(object sender, RoutedEventArgs e)
+	{
+		if (_isLoading) return;
+		App.Settings.Current.ShowAllCovers = ShowAllCoversSwitch.IsOn;
+		await App.Settings.SaveAsync();
+		// Reapplique les pochettes integrees de toute la bibliotheque avec la nouvelle regle (une par album, ou une par son dedupliquee par contenu).
+		ShowAllCoversSwitch.IsEnabled = false;
+		try
+		{
+			var refreshed = await App.Cache.RestoreEmbeddedCoversAsync(p => { App.Scanner.ExtractMetadata(p, out var embedded); return embedded; }, AppPaths.CoversDir);
+			App.MainWindowInstance?.ApplyCoversAfterRefresh(refreshed);
+		}
+		catch { }
+		finally
+		{
+			ShowAllCoversSwitch.IsEnabled = true;
+		}
+	}
+
+	private async void AutoTagQualitySwitch_Toggled(object sender, RoutedEventArgs e)
+	{
+		if (!_isLoading)
+		{
+			App.Settings.Current.AutoTagHighQuality = AutoTagQualitySwitch.IsOn;
+			await App.Settings.SaveAsync();
 		}
 	}
 
@@ -1255,8 +1291,7 @@ public sealed partial class SettingsPage : Page
 			Playlist playlist = new Playlist { Name = System.IO.Path.GetFileNameWithoutExtension(storageFile.Name) };
 			if (!string.IsNullOrEmpty(tuple.Item3))
 			{
-				string appData = Windows.Storage.ApplicationData.Current.LocalFolder.Path;
-				string coversDir = System.IO.Path.Combine(appData, "Covers");
+				string coversDir = AppPaths.PlaylistCoversDir;
 				System.IO.Directory.CreateDirectory(coversDir);
 				string dest = System.IO.Path.Combine(coversDir, System.IO.Path.GetFileName(tuple.Item3));
 				try { System.IO.File.Copy(tuple.Item3, dest, true); playlist.CoverImagePath = dest; } catch { }
@@ -1623,6 +1658,23 @@ public sealed partial class SettingsPage : Page
 		}
 	}
 
+	// Crossfeed : le traitement audio relit les reglages en continu, il suffit de les enregistrer.
+	private void CrossfeedSwitch_Toggled(object sender, RoutedEventArgs e)
+	{
+		if (_isLoading) return;
+		App.Settings.Current.CrossfeedEnabled = CrossfeedSwitch.IsOn;
+		CrossfeedPanel.Visibility = CrossfeedSwitch.IsOn ? Visibility.Visible : Visibility.Collapsed;
+		_ = App.Settings.SaveAsync();
+	}
+
+	private void CrossfeedAmountSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+	{
+		// IsLoaded : le slider notifie aussi pendant InitializeComponent, il ne faut pas ecraser le reglage.
+		if (_isLoading || !IsLoaded) return;
+		App.Settings.Current.CrossfeedAmount = (int)Math.Round(e.NewValue);
+		_ = App.Settings.SaveAsync();
+	}
+
 	private async void EqualizerSwitch_Toggled(object sender, RoutedEventArgs e)
 	{
 		if (!_isLoading)
@@ -1648,6 +1700,7 @@ public sealed partial class SettingsPage : Page
 	{
 		App.Settings.Current.AIEnabled = AIEnabledSwitch.IsOn;
 		App.Settings.SaveAsync();
+		AIHelper.NotifyEnabledChanged();
 	}
 
     
@@ -1762,12 +1815,11 @@ public sealed partial class SettingsPage : Page
         var cbCustomLyrics = new CheckBox { Content = Resona.Models.Strings.Current.CS_ClearCacheCustomLyrics, IsChecked = false };
         var cbNorm = new CheckBox { Content = Resona.Models.Strings.Current.CS_ClearCacheNormalization, IsChecked = false };
         var cbVis = new CheckBox { Content = Resona.Models.Strings.Current.CS_ClearCacheVisuallyModified, IsChecked = false };
-        var cbScan = new CheckBox { Content = Resona.Models.Strings.Current.CS_ClearCacheScannedSounds, IsChecked = false };
         var cbSettings = new CheckBox { Content = Resona.Models.Strings.Current.CS_ClearCacheAppSettings, IsChecked = false };
         var cbAll = new CheckBox { Content = Resona.Models.Strings.Current.CS_ClearCacheAll, IsChecked = false, Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.IndianRed) };
 
-        cbAll.Checked += (s, ev) => { cbCovers.IsEnabled = cbLyrics.IsEnabled = cbCustomLyrics.IsEnabled = cbNorm.IsEnabled = cbVis.IsEnabled = cbScan.IsEnabled = cbSettings.IsEnabled = false; };
-        cbAll.Unchecked += (s, ev) => { cbCovers.IsEnabled = cbLyrics.IsEnabled = cbCustomLyrics.IsEnabled = cbNorm.IsEnabled = cbVis.IsEnabled = cbScan.IsEnabled = cbSettings.IsEnabled = true; };
+        cbAll.Checked += (s, ev) => { cbCovers.IsEnabled = cbLyrics.IsEnabled = cbCustomLyrics.IsEnabled = cbNorm.IsEnabled = cbVis.IsEnabled = cbSettings.IsEnabled = false; };
+        cbAll.Unchecked += (s, ev) => { cbCovers.IsEnabled = cbLyrics.IsEnabled = cbCustomLyrics.IsEnabled = cbNorm.IsEnabled = cbVis.IsEnabled = cbSettings.IsEnabled = true; };
 
         var panel = new StackPanel { Spacing = 8 };
         panel.Children.Add(cbCovers);
@@ -1775,7 +1827,6 @@ public sealed partial class SettingsPage : Page
         panel.Children.Add(cbCustomLyrics);
         panel.Children.Add(cbNorm);
         panel.Children.Add(cbVis);
-        panel.Children.Add(cbScan);
         panel.Children.Add(cbSettings);
         panel.Children.Add(new MenuFlyoutSeparator { Margin = new Thickness(0, 8, 0, 8) });
         panel.Children.Add(cbAll);
@@ -1815,16 +1866,19 @@ public sealed partial class SettingsPage : Page
                 {
                     await App.Cache.ClearLyricsCacheAsync();
                     App.MainWindowInstance?.ClearCachedLyricsOffsets();
+                    App.MainWindowInstance?.ResetCachedTrackDataInMemory(lyrics: true, normalization: false);
                 }
                 if (cbCustomLyrics.IsChecked == true) App.MainWindowInstance?.ClearCustomLyrics();
-                if (cbNorm.IsChecked == true) await App.Cache.ClearAnalysisAsync();
-                if (cbVis.IsChecked == true) await App.Cache.ClearVisuallyModifiedTagsAsync();
-                if (cbScan.IsChecked == true)
+                if (cbNorm.IsChecked == true)
                 {
-                    await App.Cache.ClearAllDataAsync();
-                    App.Settings.Current.MusicFolders.Clear();
-                    App.Settings.SaveSync();
-                    restart = true;
+                    await App.Cache.ClearAnalysisAsync();
+                    App.MainWindowInstance?.ResetCachedTrackDataInMemory(lyrics: false, normalization: true);
+                }
+                if (cbVis.IsChecked == true)
+                {
+                    // Retour aux tags des FICHIERS, uniquement pour les sons modifies dans l'app (les fichiers ne sont pas touches).
+                    var restoredTags = await App.Cache.RestoreOriginalTagsAsync(p => App.Scanner.ExtractMetadata(p, out _));
+                    App.MainWindowInstance?.ApplyRestoredTags(restoredTags);
                 }
                 if (cbSettings.IsChecked == true)
                 {
@@ -1837,10 +1891,15 @@ public sealed partial class SettingsPage : Page
                     await App.Cache.ClearCoversCacheAsync();
                     try {
                         string coversDir = AppPaths.CoversDir;
+                        // Miniatures de la pochette du lecteur (sous-dossier) : effacees avec les covers.
+                        if (System.IO.Directory.Exists(PlayerCoverCache.ThumbnailsDir)) System.IO.Directory.Delete(PlayerCoverCache.ThumbnailsDir, true);
                         if (System.IO.Directory.Exists(coversDir)) {
                             foreach (var file in System.IO.Directory.GetFiles(coversDir)) System.IO.File.Delete(file);
                         }
                     } catch {}
+                    // Retour aux pochettes integrees aux FICHIERS (le scan ne les regenere pas) ; les autres sons restent sans cover jusqu'a une recherche en ligne.
+                    var restoredCovers = await App.Cache.RestoreEmbeddedCoversAsync(p => { App.Scanner.ExtractMetadata(p, out var embedded); return embedded; }, AppPaths.CoversDir);
+                    App.MainWindowInstance?.ApplyCoversAfterClear(restoredCovers);
                 }
             }
 
@@ -1913,6 +1972,8 @@ public sealed partial class SettingsPage : Page
             };
             _ = progressDialog.ShowAsync();
 
+            try
+            {
             var tracks = await App.Cache.LoadAllTracksAsync();
             await Task.Run(() => {
                 foreach (var track in tracks)
@@ -1930,6 +1991,7 @@ public sealed partial class SettingsPage : Page
                         data.Genre = Blank(track.Genre, "Genre inconnu", "Unknown genre", "Inconnu", "Unknown");
                         data.Year = track.Year > 0 ? track.Year : null;
                         data.TrackNumber = track.TrackNumber > 0 ? track.TrackNumber : null;
+                        data.AlbumArtist = string.IsNullOrWhiteSpace(track.AlbumArtist) ? null : track.AlbumArtist;
                     }
                     if (applyCovers && !string.IsNullOrEmpty(track.CoverArtPath) && System.IO.File.Exists(track.CoverArtPath))
                     {
@@ -1949,8 +2011,8 @@ public sealed partial class SettingsPage : Page
                     }
                 }
             });
-
-            progressDialog.Hide();
+            }
+            finally { progressDialog.Hide(); }   // la fenetre de progression ne doit jamais rester bloquee a l'ecran, meme en cas d'erreur
         }
     }
 
@@ -2207,6 +2269,21 @@ public sealed partial class SettingsPage : Page
 		CrossfadeSwitch.IsEnabled = !party;
 		SkipSilenceSwitch.IsEnabled = !party;
 		CrossfadePanel.Visibility = (!party && cur.EnableCrossfade) ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;   // mode soiree : duree fixe, curseur masque
+	}
+
+	/// <summary>Ecoute a deux : mode soiree / saut des silences changes par le service (valeurs communes de la session) -> relit les interrupteurs.</summary>
+	public void RefreshAudioProcessingUi()
+	{
+		var cur = App.Settings.Current;
+		bool prevLoading = _isLoading;
+		_isLoading = true;   // evite que les Toggled ecrivent dans les reglages
+		try
+		{
+			PartyModeSwitch.IsOn = cur.PartyModeEnabled;
+			SkipSilenceSwitch.IsOn = cur.SkipSilenceEnabled;
+		}
+		finally { _isLoading = prevLoading; }
+		UpdatePartyModeUi();
 	}
 
 	private async void PartyModeSwitch_Toggled(object sender, RoutedEventArgs e)

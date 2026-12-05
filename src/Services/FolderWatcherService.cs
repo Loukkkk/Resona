@@ -175,7 +175,7 @@ public sealed class FolderWatcherService : IDisposable
 
         if (!isDir)
         {
-            bool isAudio = LibraryScannerService.IsSupportedAudio(fullPath);
+            bool isAudio = LibraryScannerService.IsSupportedAudio(fullPath) && !LibraryScannerService.IsTransientDownloadFile(fullPath);
             bool oldIsAudio = oldPath != null && LibraryScannerService.IsSupportedAudio(oldPath);
             if (!isAudio && !oldIsAudio) return;
 
@@ -327,10 +327,11 @@ public sealed class FolderWatcherService : IDisposable
                 {
                     if (embeddedCover != null && embeddedCover.Length > 0)
                     {
-                        string cacheKey = CoverArtService.GetAlbumCacheKey(
+                        string cacheKey = CoverArtService.GetEmbeddedCoverKey(
                             !string.IsNullOrWhiteSpace(track.AlbumArtist) ? track.AlbumArtist : track.Artist,
                             track.Album,
-                            track.Id);
+                            track.Id,
+                            embeddedCover);
                         string coverPath = Path.Combine(_coverDir, cacheKey + ".jpg");
                         if (!File.Exists(coverPath))
                         {

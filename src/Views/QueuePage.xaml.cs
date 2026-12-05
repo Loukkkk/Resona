@@ -50,11 +50,31 @@ public sealed partial class QueuePage : Page
 		base.Loaded += delegate
 		{
 			MainWindow.GlobalClickOutside += OnGlobalClickOutside;
+			Resona.Social.ListenService.Instance.StateChanged += OnTogetherStateChanged;
+			RefreshTogetherBanner();
 		};
 		base.Unloaded += delegate
 		{
 			MainWindow.GlobalClickOutside -= OnGlobalClickOutside;
+			Resona.Social.ListenService.Instance.StateChanged -= OnTogetherStateChanged;
 		};
+	}
+
+	private void OnTogetherStateChanged()
+	{
+		base.DispatcherQueue.TryEnqueue(RefreshTogetherBanner);
+	}
+
+	/// <summary>Bandeau en haut de la page quand l'ecoute a deux est active : la file affichee est la file commune synchronisee.</summary>
+	public void RefreshTogetherBanner()
+	{
+		bool together = App.MainWindowInstance?.IsTogetherActive == true;
+		TogetherBanner.Visibility = together ? Visibility.Visible : Visibility.Collapsed;
+		if (!together) return;
+		string peer = Resona.Social.ListenService.Instance.PeerName;
+		TogetherBannerText.Text = Models.Strings.Current.IsFr
+			? "Mode Together : cette file est partagée et synchronisée avec " + (string.IsNullOrEmpty(peer) ? "ton ami" : peer) + ". Ta file habituelle est mise de côté et sera remise à la fin de la session."
+			: "Together mode: this queue is shared and synced with " + (string.IsNullOrEmpty(peer) ? "your friend" : peer) + ". Your usual queue is set aside and will be restored when the session ends.";
 	}
 
 	private void OnGlobalClickOutside()
@@ -90,10 +110,10 @@ public sealed partial class QueuePage : Page
 
 	private void UpdateRmsBars()
 	{
-		if (App.AudioEngine.State != NAudio.Wave.PlaybackState.Playing && _smoothedRms < 0.01f) { _smoothedRms = 0; return; }
+		if (!Helpers.PlaybackActivity.IsPlaying && _smoothedRms < 0.01f) { _smoothedRms = 0; return; }
 		if (!(_activeIndicatorGrid == null))
 		{
-			float currentRmsLevel = App.AudioEngine.State == NAudio.Wave.PlaybackState.Playing ? App.AudioEngine.CurrentRmsLevel : 0f;
+			float currentRmsLevel = Helpers.PlaybackActivity.IsPlaying ? Helpers.PlaybackActivity.RmsLevel : 0f;
 			_smoothedRms = _smoothedRms * 0.85f + currentRmsLevel * 0.15f;
 			float num = Math.Min(1f, _smoothedRms * 8f);
 			double num2 = (double)DateTime.UtcNow.Ticks / 10000.0;
@@ -168,7 +188,7 @@ public sealed partial class QueuePage : Page
 		{
 			return;
 		}
-		bool flag = isPlaying && App.AudioEngine.State != NAudio.Wave.PlaybackState.Paused;
+		bool flag = isPlaying && !Helpers.PlaybackActivity.IsPaused;
 		if (isHovered)
 		{
 			border.Visibility = Visibility.Visible;
@@ -226,7 +246,7 @@ public sealed partial class QueuePage : Page
 			}
 			else
 			{
-				{ App.MainWindowInstance?.RemoveFromQueue(dataContext); App.MainWindowInstance?.PlayTrack(dataContext, null, false, false, null, true); }
+				App.MainWindowInstance?.PlayManualQueueTrack(dataContext);
 			}
 			if (frameworkElement is Border { Parent: Grid parent })
 			{
@@ -239,7 +259,7 @@ public sealed partial class QueuePage : Page
 	{
 		if ((e.OriginalSource as FrameworkElement)?.DataContext is Track track)
 		{
-			{ App.MainWindowInstance?.RemoveFromQueue(track); App.MainWindowInstance?.PlayTrack(track, null, false, false, null, true); }
+			App.MainWindowInstance?.PlayManualQueueTrack(track);
 			TrackListView?.SelectedItems.Clear();
 		}
 	}

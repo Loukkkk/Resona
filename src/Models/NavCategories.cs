@@ -11,7 +11,7 @@ public static class NavCategories
 {
     public static readonly string[] DefaultOrder =
     {
-        "library", "albums", "playlists", "queue", "artists", "genres", "folders", "statistics", "download"
+        "library", "albums", "playlists", "queue", "artists", "genres", "folders", "statistics", "download", "listen"
     };
 
     /// <summary>
@@ -54,6 +54,7 @@ public static class NavCategories
         "folders" => s.ShowFoldersCategory,
         "statistics" => s.ShowStatisticsCategory,
         "download" => s.ShowDownloadCategory,
+        "listen" => s.ShowListenCategory,
         _ => true,
     };
 }

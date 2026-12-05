@@ -83,6 +83,10 @@ public sealed partial class StatisticsPage : Page
 		var years = App.PlayHistory.YearsWithData();
 
 		int? promptYear = Resona.Services.YearInReviewService.GetPromptYear(DateTime.Now);
+#if !DEBUG
+		// Le bilan est un evenement : visible uniquement du 20 decembre au 31 janvier (en build Debug il reste toujours accessible).
+		if (promptYear == null) return;
+#endif
 
 		int year = promptYear ?? (years.Count > 0 ? years[0] : DateTime.Now.Year);
 

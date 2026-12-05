@@ -17,30 +17,34 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v4
 
-    - name: Setup .NET 10
+    - name: Setup .NET 11
       uses: actions/setup-dotnet@v4
       with:
-        dotnet-version: 10.0.x
+        dotnet-version: 11.0.x
 
     - name: Publish the application
       run: |
-        dotnet publish src/Resona.csproj -c Release -p:Platform=x64 -r win-x64
+        dotnet publish src/Resona.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained true
 
     - name: Locate publish directory
       shell: pwsh
       run: |
-        $publishDir = "src\obj\x64\Release\net10.0-windows10.0.19041.0\win-x64\PubTmp\Out"
+        $publishDir = "src\obj\x64\Release\net11.0-windows10.0.19041.0\win-x64\PubTmp\Out"
         # Fallback if standard publish directory is used
         if (-not (Test-Path $publishDir)) {
-            $publishDir = "src\bin\x64\Release\net10.0-windows10.0.19041.0\win-x64\publish"
+            $publishDir = "src\bin\x64\Release\net11.0-windows10.0.19041.0\win-x64\publish"
         }
         if (-not (Test-Path $publishDir)) {
-            $publishDir = "src\bin\Release\net10.0-windows10.0.19041.0\win-x64\publish"
+            $publishDir = "src\bin\Release\net11.0-windows10.0.19041.0\win-x64\publish"
         }
         if (-not (Test-Path $publishDir)) {
             throw "Publish directory not found"
         }
         $fullPath = (Resolve-Path $publishDir).Path
+        # La release (zip et installateur) doit embarquer .NET : on echoue plutot que de publier une version qui exigerait de l'installer
+        foreach ($file in 'Resona.exe', 'hostfxr.dll', 'hostpolicy.dll', 'coreclr.dll', 'System.Private.CoreLib.dll') {
+            if (-not (Test-Path (Join-Path $fullPath $file))) { throw "$file is missing: the published app does not include .NET" }
+        }
         "PUBLISH_DIR=$fullPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
     - name: Create Zip Archive

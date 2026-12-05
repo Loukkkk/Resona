@@ -308,14 +308,10 @@ public sealed partial class DownloadPage : Page
 		string outputDir = current.DownloadFolder;
 		if (!string.IsNullOrWhiteSpace(outputDir) && Directory.Exists(outputDir))
 		{
-			if (!App.Settings.Current.MusicFolders.Contains(outputDir))
-			{
-				App.Settings.Current.MusicFolders.Add(outputDir);
-				await App.Settings.SaveAsync();
-				App.MainWindowInstance?.TriggerLibraryRescan();
-			}
-			
 			_isDownloading = true;
+			// Pas de scan ni de surveillance de dossier pendant le telechargement : ils ouvraient les fichiers temporaires de yt-dlp/ffmpeg
+			// (.temp.opus) et bloquaient leur renommage (WinError 5). L'ajout du dossier et le scan se font apres, voir plus bas.
+			App.FolderWatcher?.Pause();
 			DownloadButton.IsEnabled = false;
 			ProgressRing.IsActive = true;
 			StatusText.Text = Models.Strings.Current.IsFr ? "Préparation..." : "Preparing...";
@@ -342,6 +338,12 @@ public sealed partial class DownloadPage : Page
 					});
 				});
 				StatusText.Text = Models.Strings.Current.IsFr ? "\u2705 T\u00E9l\u00E9chargement termin\u00E9 !" : "\u2705 Download complete!";
+				App.FolderWatcher?.Resume();
+				if (!App.Settings.Current.MusicFolders.Contains(outputDir))
+				{
+					App.Settings.Current.MusicFolders.Add(outputDir);
+					await App.Settings.SaveAsync();
+				}
 				await Task.Delay(1000);
 				DateTime cutoff = startedUtc;
 				List<string> list = (from f in Directory.GetFiles(outputDir)
@@ -349,7 +351,11 @@ public sealed partial class DownloadPage : Page
 					where f.EndsWith(".mp3") || f.EndsWith(".flac") || f.EndsWith(".opus") || f.EndsWith(".m4a") || f.EndsWith(".wav")
 					select f).ToList();
 					
-				App.MainWindowInstance?.StartScanAnimation();
+				// Autotag automatique : on ne traite que les fichiers qui viennent d'etre telecharges (un dialogue par son), pas tout le dossier : pas d'animation de scan.
+				bool showScanAnimation = AutoTagCheckBox.IsChecked != true;
+				if (showScanAnimation) App.MainWindowInstance?.StartScanAnimation();
+				try
+				{
 				foreach (string item in list)
 				{
 					Track track = App.Scanner.ExtractMetadata(item) ?? new Track
@@ -370,6 +376,12 @@ public sealed partial class DownloadPage : Page
 					    App.MainWindowInstance?.AddTrackToLibrary(track);
 					}
 				}
+				}
+				finally
+				{
+					// Chaque StartScanAnimation doit avoir son StopScanAnimation (compteur) : sinon l'animation ne s'arrete jamais.
+					if (showScanAnimation) App.MainWindowInstance?.StopScanAnimation();
+				}
 				App.MainWindowInstance?.TriggerLibraryRescan();
 				return;
 			}
@@ -381,6 +393,7 @@ public sealed partial class DownloadPage : Page
 			finally
 			{
 				_isDownloading = false;
+				App.FolderWatcher?.Resume();
 				DownloadButton.IsEnabled = true;
 				ProgressRing.IsActive = false;
 			}

@@ -52,6 +52,8 @@ Here is a big list of features and ideas I'd like to add to Resona. It is simply
 - [x] Fix the occasional audio crackling, especially when changing tracks (potentially fixed, but requires extensive testing to verify)
 - [x] Add a selection menu when long-pressing the repeat button
 - [x] Fixed an issue where a cover was incorrectly applied to a track via autotag
+- [x] Fix the occasional audio crackling, especially when changing tracks (potentially fixed, but requires extensive testing to verify)
+- [x] Add a selection menu when long-pressing the repeat button
 - [x] Make the equalizer in the large central cover mode more faithful in how it represents the sound being played
 - [x] Improve the crossfade volume curve to prevent the previous track from cutting off too abruptly towards the end of transitions
 - [x] Automatically hide missing tracks from playlist views while keeping them saved so they reappear if restored to disk
@@ -61,6 +63,7 @@ Here is a big list of features and ideas I'd like to add to Resona. It is simply
 - [x] Update to .NET 11 (which is included in the downloaded file, which explains the potential increase in file size) and Windows App SDK 2.7. Tests have been conducted, but you may encounter bugs as a result; please feel free to report them
 - [x] Fixed an issue with certain overly large covers that were not handled properly and were causing audio delays
 - [x] Improvements to the Halloween and Christmas theme animations
+- [x] Fixed an issue where Resona would not track the Windows device when it changed while the party option was enabled.
 - [x] Small Improvements / Fix
 
 </details>

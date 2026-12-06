@@ -7,7 +7,7 @@
 <div align="center">
   <video src="https://github.com/user-attachments/assets/d223fa71-47e9-4723-bdf0-acb9b331ecfb" width="100%" controls></video>
   <br>
-  <sub><i>Video heavily compressed for GitHub, so quality is reduced. <a href="https://youtu.be/EfKV11PBrSs">Watch it in full quality on YouTube</a>.</i></sub>
+  <sub><i>Video heavily compressed for GitHub, so quality is reduced.</sub>
 </div>
 
 <br>
@@ -55,32 +55,12 @@ Here is a big list of features and ideas I'd like to add to Resona. It is simply
 
 <br>
 
-- [x] Stream your music to a friend (a full synchronized listening system with music sent in both directions, the ability to send a notification to a friend who has Resona open, etc.)
-- [x] Make a promo video for the app
-- [x] Improved gradient to eliminate posterization
-- [x] Improvements to Automatic Autotag Correction and a new option to choose between quality and speed
-- [x] Make the direct setup install from the app not require choosing an install location (it just downloads with a progress indicator and installs right away)
-- [x] Improve the color transitions between tracks in the normal view, and in all display modes improve the transition between tracks for the text and other elements (a smooth animation, not a flicker)
-- [x] New option to display all covers for each track (choose between performance and real covers). Previously, optimization automatically ensured that tracks within the same album shared a single cover
-- [x] Allow pure white in the color picker (as a gradient)
-- [x] Add an option so the app's theme grain isn't static
-- [x] Added a “Crossfeed” option to the settings to reduce listening fatigue when using headphones/earphones
-- [x] Fix the occasional audio crackling, especially when changing tracks (potentially fixed, but requires extensive testing to verify)
-- [x] Add a selection menu when long-pressing the repeat button
-- [x] Fixed an issue where a cover was incorrectly applied to a track via autotag
-- [x] Fix the occasional audio crackling, especially when changing tracks (potentially fixed, but requires extensive testing to verify)
-- [x] Add a selection menu when long-pressing the repeat button
-- [x] Make the equalizer in the large central cover mode more faithful in how it represents the sound being played
-- [x] Improve the crossfade volume curve to prevent the previous track from cutting off too abruptly towards the end of transitions
-- [x] Automatically hide missing tracks from playlist views while keeping them saved so they reappear if restored to disk
-- [x] Fix playback bar control buttons position flickering
-- [x] Fix tracks with lower sample rates playing silently due to equalizer filters exceeding the Nyquist frequency
-- [x] Fixed an issue where Resona would not track the Windows device when it changed while the party option was enabled
-- [x] Update to .NET 11 (which is included in the downloaded file, which explains the potential increase in file size) and Windows App SDK 2.7. Tests have been conducted, but you may encounter bugs as a result; please feel free to report them
-- [x] Fixed an issue with certain overly large covers that were not handled properly and were causing audio delays
-- [x] Improvements to the Halloween and Christmas theme animations
-- [x] Fixed an issue where Resona would not track the Windows device when it changed while the party option was enabled.
-- [x] Small Improvements / Fix
+- [x] Add a right-click menu on the large central cover
+- [x] Adapt Discord Rich Presence to Listen Together, and fix the timer still running while inactive
+- [x] Be able to resize covers when adding them if they are not square
+- [ ] Listen Together with more than 2 people
+- [x] Make the normalization target adjustable (-14 LUFS by default)
+- [x] Improve performance
 
 </details>
 

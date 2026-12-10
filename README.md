@@ -58,7 +58,8 @@ Here is a big list of features and ideas I'd like to add to Resona. It is simply
 - [x] Add a right-click menu on the large central cover
 - [x] Adapt Discord Rich Presence to Listen Together, and fix the timer still running while inactive
 - [x] Be able to resize covers when adding them if they are not square
-- [ ] Listen Together with more than 2 people
+- [x] Listen Together with more than 2 people (max 10)
+- [x] Together no longer requires a Cloudflare server or doing it manually each time. Simply add each other as friends (the status indicator for friends is relayed through a free online relay that contains no information other than this. It is encrypted)
 - [x] Make the normalization target adjustable (-14 LUFS by default)
 - [x] Improve performance
 

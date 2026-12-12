@@ -27,9 +27,9 @@
 ## Features
 
 * **Modern Design:** Beautiful WinUI 3 interface with support for 3 backdrop materials: Solid Color, Acrylic, and Mica.
-* **Listen Together:** Connect with a friend and listen in sync, each of you can share music with the other in real time.
+* **Listen Together:** Connect with friends and listen in sync, up to 10 people at once. Everyone can share music with the others in real time.
 * **Online Search & Download:** Search for music online and download tracks directly from the app into your library.
-* **Auto-Tagging:** Automatically identifies unknown tracks using acoustic fingerprinting (Chromaprint/fpcalc) to fetch accurate metadata (artist, title) from MusicBrainz.
+* **Auto-Tagging:** Identifies tracks using acoustic fingerprinting (Chromaprint/fpcalc) and text search across several music databases (MusicBrainz, iTunes, Deezer...) to fetch accurate metadata (artist, title, album, year). You can pick the right match from the list of search results, edit the fields by hand, and optionally write the tags directly into the audio file.
 * **Cover Art Fetching:** Automatically retrieves high-quality covers online.
 * **Mini Player:** A compact, always-on-top mini player mode for controlling playback while you work.
 * **Normalization:** LUFS-based loudness analysis for a consistent perceived volume between tracks.

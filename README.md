@@ -42,8 +42,6 @@
 * **Bit-perfect Playback:** Uses NAudio (with an option to activate WASAPI Exclusive mode to bypass the Windows mixer for pure, unaltered sound).
 * **Language:** Available in English and French. The interface auto-adapts to your OS language.
 
----
-
 ## To-Do List
 
 Here is a big list of features and ideas I'd like to add to Resona. It is simply everything that comes to my mind, so I might not do all of it, and the order doesn't mean anything.
@@ -68,13 +66,9 @@ Here is a big list of features and ideas I'd like to add to Resona. It is simply
 
 </details>
 
----
-
 ## Disclaimer
 
 This application was fully coded by AI. Since no other audio player on the market currently offers this blend of modern design, and all these handy features, this AI-generated solution fills the gap.
-
----
 
 ## Security & Permissions
 
@@ -82,8 +76,6 @@ Since this is AI-generated code, transparency is key:
 
 * **No Administrative Privileges:** This application explicitly runs with standard user permissions (`asInvoker`). It does not require, nor will it ever ask for, Administrator privileges to run.
 * **UAC Safety Indicator:** If the application ever prompts you with a Windows UAC (User Account Control) warning asking for admin rights, close it immediately—that means the binary has been altered or compromised.
-
----
 
 ## Built With
 
@@ -93,8 +85,6 @@ Since this is AI-generated code, transparency is key:
 * **TagLibSharp** - Metadata extraction
 * **SQLite** - Local library caching
 
----
-
 ## How to Build and Run
 
 1. Open `Resona.csproj` (or the solution file) in **Visual Studio**.
@@ -102,8 +92,6 @@ Since this is AI-generated code, transparency is key:
 3. NuGet packages will restore automatically.
 4. Select the target platform (e.g., `x64`).
 5. Press **F5** to build and launch!
-
----
 
 ## Cache & Application Data Locations
 
@@ -124,7 +112,6 @@ Inside this folder, you will find:
 - `PlaylistCovers\`: Custom playlist covers restored from an imported backup.
 - `fpcalc\`: Contains the Chromaprint fingerprinting executable used for the auto-tagging feature.
 - `logs\`: Contains `resona.log`, the error log. It can be viewed, copied or cleared from the Settings page.
----
 
 ## Uninstall
 

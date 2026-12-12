@@ -158,7 +158,7 @@ public sealed partial class MainWindow
     private bool _listenNavTextHooked;
 
     // Libelle court : le volet ne fait que 160 px de large, "Ecoute a deux" / "Listen together" etaient coupes.
-    private static string ListenNavLabel() => Strings.Current.IsFr ? "À deux" : "Together";
+    private static string ListenNavLabel() => Strings.Current.IsFr ? "Ensemble" : "Together";
 
     /// <summary>Libelle de la categorie "Ecoute a deux" : suit la langue de l'application.</summary>
     private void EnsureListenNavText()

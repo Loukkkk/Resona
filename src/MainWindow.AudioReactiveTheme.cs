@@ -15,6 +15,8 @@ public sealed partial class MainWindow
     private float _reactiveEnergy;
     private float _runningBassAvg;
     private bool  _reactiveResetPending;
+    private float _reactiveAppliedEnergy = -1f;
+    private bool  _reactiveSkipFrame;
 
     public void UpdateAudioReactiveThemeState()
     {
@@ -29,6 +31,7 @@ public sealed partial class MainWindow
         _reactiveEnergy = 0f;
         _runningBassAvg = 0f;
         _reactiveResetPending = false;
+        _reactiveAppliedEnergy = -1f;
         try
         {
             App.ApplyThemeResources(notify: false);
@@ -81,7 +84,13 @@ public sealed partial class MainWindow
         if (_reactiveEnergy > 0.005f)
         {
             _reactiveResetPending = true;
-            ApplyAudioReactiveColors(_reactiveEnergy);
+            // Couleurs appliquees un tick sur deux (~15 Hz) et seulement si le changement est visible.
+            _reactiveSkipFrame = !_reactiveSkipFrame;
+            if (!_reactiveSkipFrame && Math.Abs(_reactiveEnergy - _reactiveAppliedEnergy) >= 0.015f)
+            {
+                _reactiveAppliedEnergy = _reactiveEnergy;
+                ApplyAudioReactiveColors(_reactiveEnergy);
+            }
         }
         else if (_reactiveResetPending)
         {

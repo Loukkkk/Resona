@@ -17,6 +17,8 @@ public sealed partial class MainWindow
 {
     private const int EqBarCount = 24;
     private const double EqBarMaxHeight = 64.0;
+    private const int EqAnalyzeEveryMs = 45;
+    private long _eqLastAnalyzeTs;
 
     private readonly List<ScaleTransform> _eqBarScales = new();
     private readonly float[] _eqLevels = new float[EqBarCount];
@@ -161,8 +163,14 @@ public sealed partial class MainWindow
             UpdateEqualizerColor(false);
             if (playing)
             {
-                App.AudioEngine.CopyRecentMono(_eqAnalyzer.Samples, out int sampleRate);
-                _eqAnalyzer.Analyze(sampleRate, _eqSpectrum);
+                // La FFT (la partie couteuse) tourne ~20 fois par seconde ; les barres, elles, restent lissees a chaque tick.
+                long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
+                if ((nowTs - _eqLastAnalyzeTs) * 1000 >= EqAnalyzeEveryMs * System.Diagnostics.Stopwatch.Frequency)
+                {
+                    _eqLastAnalyzeTs = nowTs;
+                    App.AudioEngine.CopyRecentMono(_eqAnalyzer.Samples, out int sampleRate);
+                    _eqAnalyzer.Analyze(sampleRate, _eqSpectrum);
+                }
             }
 
             for (int i = 0; i < EqBarCount; i++)

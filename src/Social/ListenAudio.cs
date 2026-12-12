@@ -37,6 +37,7 @@ public sealed class ClockSync
 
     public void AddSample(double t0Local, double t1Remote, double t2Local)
     {
+        if (_fixed) return;
         double rtt = t2Local - t0Local;
         if (rtt < 0) return;
         double off = t1Remote - (t0Local + rtt / 2.0);
@@ -57,7 +58,12 @@ public sealed class ClockSync
     /// <summary>Horloge assez stable pour caler un flux : une poignee d'echantillons de ping (les premiers, tres bruites, sont lisses par les suivants).</summary>
     public bool IsSettled => Samples >= 8;
 
-    public void Reset() { OffsetMs = 0; RttMs = double.NaN; Samples = 0; _bestRtt = double.MaxValue; }
+    public void Reset() { _fixed = false; OffsetMs = 0; RttMs = double.NaN; Samples = 0; _bestRtt = double.MaxValue; }
+
+    private bool _fixed;
+
+    /// <summary>Horloge d'identite (cote hote : c'est LUI la reference de la session) : decalage nul, toujours consideree comme calee. Remise a zero par Reset.</summary>
+    public void SetIdentity() { _fixed = true; OffsetMs = 0; RttMs = 0; Samples = 100; }
 }
 
 /// <summary>
@@ -108,7 +114,10 @@ public sealed class TimedPcmPlayer : ISampleProvider
 
     private void ApplyNormalization(Lane lane, float[] pcm, int count, double emitMs)
     {
-        float target = App.Settings?.Current?.NormalizationEnabled == true && _gains.TryGetValue(lane.Sid, out float g) ? g : 1f;
+        // Ma cible de volume (parametres) s'ajoute au gain calcule par le diffuseur.
+        float target = App.Settings?.Current?.NormalizationEnabled == true && _gains.TryGetValue(lane.Sid, out float g)
+            ? g * (float)Math.Pow(10.0, NormalizationService.TargetOffsetDb / 20.0)
+            : 1f;
         float from = lane.Gain;
         float to = target;
         if (float.IsNaN(from) || emitMs < lane.StartMs) from = target;   // pas encore audible : pose directement
@@ -809,11 +818,36 @@ public sealed class ListenStreamSender : IDisposable
                 return OpenViaFfmpeg(startAt);
             }
         }
-        if (startAt > TimeSpan.Zero) { try { ws.CurrentTime = startAt; } catch { } }
+        if (startAt > TimeSpan.Zero)
+        {
+            // WAV / MP3 / AIFF : le deplacement direct est exact. Les autres formats (FLAC, M4A, WMA...) passent par Media Foundation, dont le repositionnement
+            // est parfois ignore SANS erreur (le son repartait alors du debut alors que la barre affichait le bon endroit) : on lit et on jette les
+            // echantillons jusqu'au point voulu, ce qui est exact quel que soit le decodeur.
+            bool directSeek = ext is ".wav" or ".mp3" or ".aif" or ".aiff" && rawExt is ".wav" or ".mp3" or ".aif" or ".aiff";
+            if (directSeek) { try { ws.CurrentTime = startAt; } catch { } }
+            else
+            {
+                try { SkipSamples(s, startAt); }
+                catch (Exception skipEx) { try { LogService.Write("Listen", skipEx, "Deplacement par lecture impossible : " + Path.GetFileName(_path)); } catch { } }
+            }
+        }
         if (s.WaveFormat.Channels == 1) s = new MonoToStereoSampleProvider(s);
         else if (s.WaveFormat.Channels > 2) s = new MultiplexingSampleProvider(new[] { s }, 2);
         if (s.WaveFormat.SampleRate != 48000) s = new WdlResamplingSampleProvider(s, 48000);
         return (s, ws);
+    }
+
+    /// <summary>Avance une source jusqu'a <paramref name="startAt"/> en decodant et en jetant les echantillons (deplacement exact, independant du decodeur).</summary>
+    private static void SkipSamples(ISampleProvider s, TimeSpan startAt)
+    {
+        long remaining = (long)(startAt.TotalSeconds * s.WaveFormat.SampleRate) * s.WaveFormat.Channels;
+        var buf = new float[s.WaveFormat.SampleRate * s.WaveFormat.Channels / 2];
+        while (remaining > 0)
+        {
+            int n = s.Read(buf, 0, (int)Math.Min(buf.Length, remaining));
+            if (n <= 0) break;
+            remaining -= n;
+        }
     }
 
     private static bool IsSilent(float[] pcm, int count)
@@ -836,7 +870,6 @@ public sealed class ListenStreamSender : IDisposable
         {
             double giveUp = ListenClock.NowMs + 4000;
             while (!ct.IsCancellationRequested && !gate() && ListenClock.NowMs < giveUp) Thread.Sleep(20);
-            try { LogService.Write("Listen", "Attente de l'horloge avant le 1er paquet : " + (int)(ListenClock.NowMs - (giveUp - 4000)) + " ms (" + (gate() ? "calee" : "NON calee, delai depasse") + ")"); } catch { }
         }
         IDisposable? owner = null;
         try
@@ -1046,13 +1079,23 @@ public sealed class ListenStreamSender : IDisposable
                 if (read < pcm.Length) eof = true;
             }
 
-            if (!ct.IsCancellationRequested) { _ended = true; Ended?.Invoke(); }
+            if (!ct.IsCancellationRequested)
+            {
+                _ended = true;
+                // Le gestionnaire de fin enchaine le son suivant (ouverture de fichier, reseau...) : une exception ici ne doit ni etre prise pour une erreur de lecture (fin signalee 2 fois)
+                // ni remonter hors du thread (plantage de l'appli).
+                try { Ended?.Invoke(); } catch (Exception endEx) { try { LogService.Write("Listen", endEx, "Fin de flux"); } catch { } }
+            }
         }
         catch (Exception ex)
         {
             try { LogService.Write("Listen", ex, "Streamer"); } catch { }
             if (!ct.IsCancellationRequested) Failed = true;
-            if (!ct.IsCancellationRequested) { _ended = true; Ended?.Invoke(); }
+            if (!ct.IsCancellationRequested)
+            {
+                _ended = true;
+                try { Ended?.Invoke(); } catch (Exception endEx) { try { LogService.Write("Listen", endEx, "Fin de flux (apres erreur)"); } catch { } }
+            }
         }
         finally
         {

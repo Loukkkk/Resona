@@ -10,32 +10,40 @@ namespace Resona.Social;
 
 /// <summary>
 /// Identite locale de l'installation : une paire de cles ECDSA P-256. L'identifiant public est le SHA-256 de la cle publique
-/// (SPKI), 32 premiers caracteres hexadecimaux : exactement ce que verifie le serveur de presence. La cle privee reste sur le PC,
-/// chiffree avec DPAPI (liee au compte Windows), et ne quitte jamais l'application.
+/// (SPKI), 32 premiers caracteres hexadecimaux : il se deduit donc de la cle, personne ne peut se faire passer pour un autre.
+/// La cle privee reste sur le PC, chiffree avec DPAPI (liee au compte Windows), et ne quitte jamais l'application.
+/// La meme cle sert a signer les messages (ECDSA) et a deriver le secret des messages chiffres de bout en bout (ECDH, voir FriendCrypto).
 /// </summary>
 public sealed class ListenIdentity
 {
     public static ListenIdentity Instance { get; } = new();
 
     private readonly ECDsa _key;
+    private readonly ECDiffieHellman _dh;
 
     /// <summary>Identifiant public (32 caracteres hexadecimaux minuscules).</summary>
     public string Id { get; }
 
-    /// <summary>Cle publique SPKI en base64 (envoyee au serveur a la connexion).</summary>
+    /// <summary>Cle publique SPKI en base64.</summary>
     public string PublicKeyBase64 { get; }
+
+    /// <summary>Cle publique SPKI (octets).</summary>
+    public byte[] PublicKeySpki { get; }
 
     private static string KeyPath => Path.Combine(AppPaths.AppDataDir, "listen.key");
 
     private ListenIdentity()
     {
-        _key = LoadOrCreate();
-        byte[] spki = _key.ExportSubjectPublicKeyInfo();
-        PublicKeyBase64 = Convert.ToBase64String(spki);
-        Id = Convert.ToHexString(SHA256.HashData(spki)).ToLowerInvariant().Substring(0, 32);
+        (_key, _dh) = LoadOrCreate();
+        PublicKeySpki = _key.ExportSubjectPublicKeyInfo();
+        PublicKeyBase64 = Convert.ToBase64String(PublicKeySpki);
+        Id = IdOfKey(PublicKeySpki);
     }
 
-    private static ECDsa LoadOrCreate()
+    /// <summary>Identifiant public (32 hexa) d'une cle publique SPKI.</summary>
+    public static string IdOfKey(byte[] spki) => Convert.ToHexString(SHA256.HashData(spki)).ToLowerInvariant().Substring(0, 32);
+
+    private static (ECDsa Key, ECDiffieHellman Dh) LoadOrCreate()
     {
         try
         {
@@ -45,8 +53,10 @@ public sealed class ListenIdentity
                 byte[] pkcs8 = ProtectedData.Unprotect(sealedKey, null, DataProtectionScope.CurrentUser);
                 var loaded = ECDsa.Create();
                 loaded.ImportPkcs8PrivateKey(pkcs8, out _);
+                var loadedDh = ECDiffieHellman.Create();
+                loadedDh.ImportPkcs8PrivateKey(pkcs8, out _);
                 CryptographicOperations.ZeroMemory(pkcs8);
-                return loaded;
+                return (loaded, loadedDh);
             }
         }
         catch (Exception ex)
@@ -56,10 +66,13 @@ public sealed class ListenIdentity
         }
 
         var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        ECDiffieHellman? dh = null;
         try
         {
             Directory.CreateDirectory(AppPaths.AppDataDir);
             byte[] pkcs8 = key.ExportPkcs8PrivateKey();
+            dh = ECDiffieHellman.Create();
+            dh.ImportPkcs8PrivateKey(pkcs8, out _);
             byte[] sealedKey = ProtectedData.Protect(pkcs8, null, DataProtectionScope.CurrentUser);
             File.WriteAllBytes(KeyPath, sealedKey);
             CryptographicOperations.ZeroMemory(pkcs8);
@@ -68,26 +81,24 @@ public sealed class ListenIdentity
         {
             try { LogService.Write("Listen", ex, "Ecriture de la cle d'identite"); } catch { }
         }
-        return key;
+        dh ??= ECDiffieHellman.Create(key.ExportParameters(true));
+        return (key, dh);
     }
 
-    /// <summary>Signe le defi (nonce) du serveur. Format IEEE P1363 (r||s), celui attendu par WebCrypto.</summary>
-    public string SignChallenge(string nonceBase64)
-    {
-        byte[] nonce = Convert.FromBase64String(nonceBase64);
-        byte[] sig = _key.SignData(nonce, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
-        return Convert.ToBase64String(sig);
-    }
+    /// <summary>Signature ECDSA SHA-256 (format IEEE P1363, r||s).</summary>
+    public byte[] SignBytes(byte[] data) => _key.SignData(data, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+
+    /// <summary>Secret partage brut (ECDH) entre ma cle d'identite et une cle publique ephemere ou d'ami.</summary>
+    public byte[] DeriveSecret(ECDiffieHellmanPublicKey other) => _dh.DeriveRawSecretAgreement(other);
 
     // ---- Codes d'ami ------------------------------------------------------------------------------------------------
-    // RSF3 (court) : "RSF3-" + base64 URL de [identifiant 16 octets][adresse du serveur, optionnelle].
-    // Adresse : 0x01 + 4 octets = "resona-presence.resona-<8 hex>.workers.dev" (cas courant : 33 caracteres au total),
-    //           0x02 + texte = "resona-presence.<texte>.workers.dev", 0x03 + texte = nom d'hote complet.
-    // RSF1 / RSF2 (anciens, 37 / ~80 caracteres) restent acceptes en lecture.
+    // RSF4 : "RSF4-" + base64 URL de la cle publique brute (X || Y, 64 octets). Il contient la cle : l'ami peut tout de suite
+    //        chiffrer ses messages pour moi, sans aucun serveur ni echange supplementaire.
+    // RSF3 / RSF2 / RSF1 / identifiant brut (anciens codes) : acceptes en lecture, ils ne contiennent que l'identifiant ;
+    //        la cle est alors apprise au premier message signe recu.
 
+    private const string F4Prefix = "RSF4-";
     private const string F3Prefix = "RSF3-";
-    private const string WorkerPrefix = "resona-presence.";
-    private const string WorkerSuffix = ".workers.dev";
 
     private static string B64Url(byte[] data) => Convert.ToBase64String(data).Replace('+', '-').Replace('/', '_').TrimEnd('=');
 
@@ -104,44 +115,53 @@ public sealed class ListenIdentity
 
     private static string Clean(string? text) => new string((text ?? "").Where(c => !char.IsWhiteSpace(c)).ToArray());
 
-    /// <summary>Contenu binaire d'un code RSF3 (au moins l'identifiant de 16 octets), ou null.</summary>
-    private static byte[]? DecodeF3(string cleaned)
+    /// <summary>Mon code d'ami a partager (contient ma cle publique).</summary>
+    public string FriendCode
     {
-        if (!cleaned.StartsWith(F3Prefix, StringComparison.OrdinalIgnoreCase)) return null;
-        var d = B64UrlDecode(cleaned.Substring(F3Prefix.Length));
-        return d != null && d.Length >= 16 ? d : null;
-    }
-
-    /// <summary>Code d'ami a partager (contient seulement l'identifiant public).</summary>
-    public string FriendCode => F3Prefix + B64Url(Convert.FromHexString(Id));
-
-    /// <summary>Code d'ami qui contient aussi l'adresse du serveur de presence : l'ami n'a pas besoin de la saisir.</summary>
-    public string FriendCodeWithServer(string host)
-    {
-        string h = (host ?? "").Trim().ToLowerInvariant();
-        if (h.Length == 0) return FriendCode;
-        var bytes = new List<byte>(Convert.FromHexString(Id));
-        if (h.StartsWith(WorkerPrefix, StringComparison.Ordinal) && h.EndsWith(WorkerSuffix, StringComparison.Ordinal)
-            && h.Length > WorkerPrefix.Length + WorkerSuffix.Length)
+        get
         {
-            string sub = h.Substring(WorkerPrefix.Length, h.Length - WorkerPrefix.Length - WorkerSuffix.Length);
-            if (sub.Length == 15 && sub.StartsWith("resona-", StringComparison.Ordinal) && sub.Skip(7).All(Uri.IsHexDigit))
-            { bytes.Add(1); bytes.AddRange(Convert.FromHexString(sub.Substring(7))); }
-            else if (sub.Length <= 63 && !sub.Contains('.'))
-            { bytes.Add(2); bytes.AddRange(Encoding.ASCII.GetBytes(sub)); }
-            else
-            { bytes.Add(3); bytes.AddRange(Encoding.ASCII.GetBytes(h)); }
+            var q = _key.ExportParameters(false).Q;
+            var xy = new byte[64];
+            if (q.X != null) Buffer.BlockCopy(q.X, 0, xy, 32 - q.X.Length, q.X.Length);
+            if (q.Y != null) Buffer.BlockCopy(q.Y, 0, xy, 64 - q.Y.Length, q.Y.Length);
+            return F4Prefix + B64Url(xy);
         }
-        else { bytes.Add(3); bytes.AddRange(Encoding.ASCII.GetBytes(h)); }
-        return F3Prefix + B64Url(bytes.ToArray());
     }
 
-    /// <summary>Extrait l'identifiant d'un code d'ami RSF1 / RSF2 / RSF3 (ou d'un identifiant brut). Null si invalide.</summary>
+    /// <summary>Cle publique SPKI contenue dans un code RSF4, ou null (ancien code sans cle, ou code invalide).</summary>
+    public static byte[]? ParseFriendCodeKey(string? text)
+    {
+        string s = Clean(text);
+        if (!s.StartsWith(F4Prefix, StringComparison.OrdinalIgnoreCase)) return null;
+        var d = B64UrlDecode(s.Substring(F4Prefix.Length));
+        if (d == null || d.Length != 64) return null;
+        try
+        {
+            var ps = new ECParameters
+            {
+                Curve = ECCurve.NamedCurves.nistP256,
+                Q = new ECPoint { X = d[..32], Y = d[32..] }
+            };
+            using var k = ECDsa.Create(ps);
+            return k.ExportSubjectPublicKeyInfo();
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Extrait l'identifiant d'un code d'ami RSF4 / RSF3 / RSF2 / RSF1 (ou d'un identifiant brut). Null si invalide.</summary>
     public static string? ParseFriendCode(string? text)
     {
         string s = Clean(text);
-        var f3 = DecodeF3(s);
-        if (f3 != null) return Convert.ToHexString(f3, 0, 16).ToLowerInvariant();
+
+        byte[]? spki = ParseFriendCodeKey(s);
+        if (spki != null) return IdOfKey(spki);
+        if (s.StartsWith(F4Prefix, StringComparison.OrdinalIgnoreCase)) return null;
+
+        if (s.StartsWith(F3Prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var d = B64UrlDecode(s.Substring(F3Prefix.Length));
+            return d != null && d.Length >= 16 ? Convert.ToHexString(d, 0, 16).ToLowerInvariant() : null;
+        }
 
         int at = s.IndexOf('@');
         if (at >= 0) s = s.Substring(0, at);
@@ -151,37 +171,5 @@ public sealed class ListenIdentity
         foreach (char c in s)
             if (!Uri.IsHexDigit(c)) return null;
         return s;
-    }
-
-    /// <summary>Nom d'hote du serveur de presence contenu dans un code d'ami RSF2 / RSF3. Null si le code n'en contient pas (ou est invalide).</summary>
-    public static string? ParseFriendCodeHost(string? text)
-    {
-        string s = Clean(text);
-
-        var f3 = DecodeF3(s);
-        if (f3 != null)
-        {
-            if (f3.Length == 16) return null;
-            string? h = null;
-            switch (f3[16])
-            {
-                case 1:
-                    if (f3.Length == 21) h = WorkerPrefix + "resona-" + Convert.ToHexString(f3, 17, 4).ToLowerInvariant() + WorkerSuffix;
-                    break;
-                case 2:
-                    h = WorkerPrefix + Encoding.ASCII.GetString(f3, 17, f3.Length - 17) + WorkerSuffix;
-                    break;
-                case 3:
-                    h = Encoding.ASCII.GetString(f3, 17, f3.Length - 17);
-                    break;
-            }
-            return h != null && Uri.CheckHostName(h) == UriHostNameType.Dns ? h : null;
-        }
-
-        if (!s.StartsWith("RSF2-", StringComparison.OrdinalIgnoreCase)) return null;
-        int at = s.IndexOf('@');
-        if (at < 0 || ParseFriendCode(s) == null) return null;
-        string host = s.Substring(at + 1).Trim().ToLowerInvariant();
-        return Uri.CheckHostName(host) == UriHostNameType.Dns ? host : null;
     }
 }

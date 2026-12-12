@@ -71,10 +71,14 @@ public sealed partial class QueuePage : Page
 		bool together = App.MainWindowInstance?.IsTogetherActive == true;
 		TogetherBanner.Visibility = together ? Visibility.Visible : Visibility.Collapsed;
 		if (!together) return;
-		string peer = Resona.Social.ListenService.Instance.PeerName;
-		TogetherBannerText.Text = Models.Strings.Current.IsFr
-			? "Mode Together : cette file est partagée et synchronisée avec " + (string.IsNullOrEmpty(peer) ? "ton ami" : peer) + ". Ta file habituelle est mise de côté et sera remise à la fin de la session."
-			: "Together mode: this queue is shared and synced with " + (string.IsNullOrEmpty(peer) ? "your friend" : peer) + ". Your usual queue is set aside and will be restored when the session ends.";
+		var svc = Resona.Social.ListenService.Instance;
+		string peer = svc.PeerName;
+		bool group = svc.Members.Count > 2;   // session a plusieurs : PeerName est la liste des autres participants
+		bool fr = Models.Strings.Current.IsFr;
+		string who = string.IsNullOrEmpty(peer) ? (fr ? "ton ami" : "your friend") : (group ? (fr ? "les autres participants (" + peer + ")" : "the other participants (" + peer + ")") : peer);
+		TogetherBannerText.Text = fr
+			? "Mode Together : cette file est partagée et synchronisée avec " + who + ". Ta file habituelle est mise de côté et sera remise à la fin de la session."
+			: "Together mode: this queue is shared and synced with " + who + ". Your usual queue is set aside and will be restored when the session ends.";
 	}
 
 	private void OnGlobalClickOutside()

@@ -898,9 +898,13 @@ public sealed partial class PlaylistsPage : Page
 		{
 			string destFolder = AppPaths.PlaylistCoversDir;
 			System.IO.Directory.CreateDirectory(destFolder);
-			string ext = System.IO.Path.GetExtension(file.Path);
+			// Image non carree : fenetre de recadrage pour choisir la zone gardee (une image carree est utilisee telle quelle).
+			string? picked = await Resona.Helpers.CoverCropper.PickAreaAsync(file.Path, this.XamlRoot);
+			if (picked == null) return;
+			string ext = System.IO.Path.GetExtension(picked);
 			string destPath = System.IO.Path.Combine(destFolder, $"{playlist.Id}_{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}{ext}");
-			System.IO.File.Copy(file.Path, destPath, true);
+			System.IO.File.Copy(picked, destPath, true);
+			if (!string.Equals(picked, file.Path, StringComparison.OrdinalIgnoreCase)) { try { System.IO.File.Delete(picked); } catch { } }   // copie recadree temporaire
 			if (!string.IsNullOrEmpty(playlist.CoverImagePath) && System.IO.File.Exists(playlist.CoverImagePath))
 			{
 				try { System.IO.File.Delete(playlist.CoverImagePath); } catch { }

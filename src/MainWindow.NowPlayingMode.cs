@@ -270,7 +270,7 @@ namespace Resona;
 			int bgToken = ++_npBgToken;
 			try
 			{
-				NowPlayingCenterCoverImage.Source = (ImageSource)new BitmapImage(new Uri(coverPath)) { DecodePixelWidth = 800 };
+				NowPlayingCenterCoverImage.Source = (ImageSource)CreateCenterCoverBitmap(coverPath);
 				((UIElement)NowPlayingCenterPlaceholder).Visibility = Visibility.Collapsed;
 				byte[] bytes = await Task.Run(delegate
 				{
@@ -347,6 +347,32 @@ namespace Resona;
 			catch
 			{
 			}
+		}
+
+		// Grosse cover : 400 px logiques, soit environ 825 px reels a 200 % d'echelle avec le zoom du survol.
+		private const int CenterCoverShortSide = 900;
+
+		// On borne le PETIT cote (UniformToFill recadre l'autre) : en bornant la largeur, une pochette large (ex. 16:9)
+		// etait decodee avec une hauteur trop faible puis agrandie, donc pixelisee. Jamais d'agrandissement au decodage.
+		private static BitmapImage CreateCenterCoverBitmap(string path)
+		{
+			var bitmap = new BitmapImage();
+			try
+			{
+				// Lecture des dimensions seulement : les pixels ne sont pas decodes ici.
+				using var stream = File.OpenRead(path);
+				using var image = System.Drawing.Image.FromStream(stream, useEmbeddedColorManagement: false, validateImageData: false);
+				if (image.Width >= image.Height)
+					bitmap.DecodePixelHeight = Math.Min(image.Height, CenterCoverShortSide);
+				else
+					bitmap.DecodePixelWidth = Math.Min(image.Width, CenterCoverShortSide);
+			}
+			catch
+			{
+				bitmap.DecodePixelWidth = CenterCoverShortSide;   // format non lu par GDI+ (ex. webp)
+			}
+			bitmap.UriSource = new Uri(path);
+			return bitmap;
 		}
 
 		private void AnimateTrackChange(bool isGoingBack)

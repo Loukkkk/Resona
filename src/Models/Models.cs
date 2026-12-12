@@ -319,6 +319,8 @@ public class AppSettings
     public double Volume               { get; set; } = 100.0;
     public int SavedPlaybackMode       { get; set; } = 0;
     public bool NormalizationEnabled   { get; set; } = false;
+    // Volume cible de la normalisation (LUFS) : plus la valeur est proche de 0, plus c'est fort. Absent des anciens settings.json -> -14.
+    public double NormalizationTargetLufs { get; set; } = -14.0;
     public bool WeightedShuffleEnabled { get; set; } = false;
 
     // Integration a Windows : entrees "Ouvrir avec Resona" dans le menu de l'Explorateur (dossiers et sons)
@@ -327,8 +329,6 @@ public class AppSettings
     public bool TranslateLyricsEnabled { get; set; } = false;
     public bool AutoFetchMissingCovers { get; set; } = false;
     public bool AutoTagWriteToFile     { get; set; } = false;
-    // Autotag : true = meilleure qualite (verifie l'album d'origine et la 1re annee via MusicBrainz, plus lent) ; false = rapide, sans ces verifications.
-    public bool AutoTagHighQuality     { get; set; } = true;
     // Afficher toutes les covers : true = chaque son garde SA pochette integree (dedupliquee par contenu) ; false = une seule cover par album (defaut).
     public bool ShowAllCovers          { get; set; } = false;
     public bool ExclusiveAudioMode     { get; set; } = false;

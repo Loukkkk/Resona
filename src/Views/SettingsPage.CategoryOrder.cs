@@ -237,7 +237,7 @@ public sealed partial class SettingsPage
     {
         if (_catHint == null) return;
         if (_catQueueBox != null) _catQueueBox.Content = Strings.Current.IsFr ? "File d'attente" : "Queue";
-        if (_catListenBox != null) _catListenBox.Content = Strings.Current.IsFr ? "À deux" : "Together";   // meme libelle que dans le volet
+        if (_catListenBox != null) _catListenBox.Content = Strings.Current.IsFr ? "Ensemble" : "Together";   // meme libelle que dans le volet
         _catHint.Text = Strings.Current.IsFr
             ? "Maintenez la poignée à gauche d'une catégorie et glissez-la pour changer son ordre dans le volet."
             : "Hold the handle on the left of a category and drag it to change its order in the side pane.";

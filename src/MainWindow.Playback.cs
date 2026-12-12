@@ -61,8 +61,14 @@ namespace Resona;
 			};
 			_positionTimer.Tick += delegate
 			{
-				TickAudioReactiveTheme();
-				TickNowPlayingEqualizer();
+				RefreshWindowHiddenState();
+				if (!_isWindowHidden)
+				{
+					TickAudioReactiveTheme();
+					TickNowPlayingEqualizer();
+				}
+				UpdatePositionTimerInterval();
+				double listenedSeconds = TakeListenedSeconds();
 				if (_togetherActive) { TickTogether(); return; }
 				// Garde-fou : un chargement qui n'a jamais rendu la main ne doit pas figer la barre.
 				if (_trackLoading && Environment.TickCount64 - _trackLoadStartTick > 30000) _trackLoading = false;
@@ -134,8 +140,8 @@ namespace Resona;
 						}
 						if ((int)App.AudioEngine.State == 1)
 						{
-							App.PlayStats.AddListenTime(TimeSpan.FromMilliseconds(33.0));
-							App.PlayHistory.AddListenTime(0.033);
+							App.PlayStats.AddListenTime(TimeSpan.FromSeconds(listenedSeconds));
+							App.PlayHistory.AddListenTime(listenedSeconds);
 						}
 					}
 				}
@@ -1099,8 +1105,13 @@ namespace Resona;
 							((FrameworkElement)MiniPlayPauseIcon).Margin = new Thickness(2.0, 0.0, 0.0, 0.0);
 						}
 						UpdateTaskbarPlayPauseIcon();
+						App.DiscordRpc?.UpdatePresence(App.AudioEngine.CurrentTrack ?? _nowPlayingTrack, isPlaying: false);   // fin du son : plus de compteur Discord
 						break;
 					}
+				}
+				else if ((int)App.AudioEngine.State != 1 && !_trackLoading)
+				{
+					App.DiscordRpc?.UpdatePresence(App.AudioEngine.CurrentTrack ?? _nowPlayingTrack, isPlaying: false);   // plus rien ne joue : pas de compteur qui defile
 				}
 			});
 		}

@@ -52,6 +52,13 @@ namespace Resona.Services
         private volatile bool _lastPlaying;
         private int _mismatchTicks;
 
+        /// <summary>Vrai pendant une session Ecoute a deux : la presence suit le son partage (MainWindow.DiscordTogether.cs), pas le moteur local (en pause) : le filet de securite ne doit plus la corriger.</summary>
+        public volatile bool TogetherControl;
+
+        // Pause ou inactivite : la presence "en pause" / "inactif" disparait entierement apres ce delai (Discord ne garde alors aucun compteur ni aucune presence).
+        private static readonly TimeSpan ClearDelay = TimeSpan.FromMinutes(3);
+        private Timer? _clearTimer;
+
         public DiscordRpcService()
         {
             LoadUploads();
@@ -71,7 +78,7 @@ namespace Resona.Services
         {
             try
             {
-                if (_client == null || !App.Settings.Current.EnableDiscordRichPresence) return;
+                if (_client == null || !App.Settings.Current.EnableDiscordRichPresence || TogetherControl) return;
                 var cur = App.AudioEngine.CurrentTrack;
                 bool playing = (int)App.AudioEngine.State == 1;
                 if (cur?.Id == _lastTrackId && (cur == null || playing == _lastPlaying))
@@ -88,12 +95,14 @@ namespace Resona.Services
         }
 
         /// <param name="position">Position de lecture actuelle. Si absente, on lit celle du moteur audio (a eviter juste au demarrage d'un son : passer TimeSpan.Zero).</param>
-        public void UpdatePresence(Track? track, bool isPlaying, TimeSpan? position = null)
+        public void UpdatePresence(Track? track, bool isPlaying, TimeSpan? position = null, bool together = false, bool allowUpload = true)
         {
             var client = _client;
             if (client == null || !App.Settings.Current.EnableDiscordRichPresence) return;
 
             int token = Interlocked.Increment(ref _updateToken);
+            CancelClear();
+            if (!isPlaying || track == null) ScheduleClear(client, token);   // rien ne joue : on retirera la presence au bout de quelques minutes
             _lastTrackId = track?.Id;
             _lastPlaying = isPlaying;
 
@@ -122,7 +131,7 @@ namespace Resona.Services
             bool known = key.Length == 0 || _coverUrlCache.TryGetValue(key, out cached);
             lock (_sendLock)
             {
-                Send(client, track, isPlaying, start, end, known && !string.IsNullOrEmpty(cached) ? cached : null);
+                Send(client, track, isPlaying, start, end, known && !string.IsNullOrEmpty(cached) ? cached : null, together);
             }
 
             // 2) Pochette pas encore cherchee : on la cherche puis on renvoie la presence (memes horodatages, donc la barre ne bouge pas).
@@ -132,7 +141,7 @@ namespace Resona.Services
                 {
                     try
                     {
-                        string? url = await ResolveCoverUrlAsync(track, key);
+                        string? url = await ResolveCoverUrlAsync(track, key, allowUpload);
                         if (!string.IsNullOrEmpty(url))
                         {
                             lock (_sendLock)
@@ -140,7 +149,7 @@ namespace Resona.Services
                                 // Verifie sous verrou : si un son plus recent a ete envoye entre-temps, on n'ecrase rien.
                                 if (token == Volatile.Read(ref _updateToken) && _client == client)
                                 {
-                                    Send(client, track, isPlaying, start, end, url);
+                                    Send(client, track, isPlaying, start, end, url, together);
                                 }
                             }
                         }
@@ -148,6 +157,30 @@ namespace Resona.Services
                     catch { }
                 });
             }
+        }
+
+        private void ScheduleClear(DiscordRpcClient client, int token)
+        {
+            var timer = new Timer(_ =>
+            {
+                try
+                {
+                    lock (_sendLock)
+                    {
+                        // Une mise a jour plus recente (reprise, autre son) a la priorite : on ne retire rien.
+                        if (token != Volatile.Read(ref _updateToken) || _client != client) return;
+                        Interlocked.Increment(ref _updateToken);   // invalide aussi une recherche de pochette encore en cours (elle renverrait la presence)
+                        client.ClearPresence();
+                    }
+                }
+                catch { }
+            }, null, ClearDelay, Timeout.InfiniteTimeSpan);
+            Interlocked.Exchange(ref _clearTimer, timer)?.Dispose();
+        }
+
+        private void CancelClear()
+        {
+            Interlocked.Exchange(ref _clearTimer, null)?.Dispose();
         }
 
         private static TimeSpan SafePosition()
@@ -161,7 +194,7 @@ namespace Resona.Services
         private static string CoverKey(Track track)
             => !string.IsNullOrEmpty(track.CoverArtPath) && File.Exists(track.CoverArtPath) ? track.CoverArtPath : "";
 
-        private async Task<string?> ResolveCoverUrlAsync(Track track, string localCoverPath)
+        private async Task<string?> ResolveCoverUrlAsync(Track track, string localCoverPath, bool allowUpload = true)
         {
             string? url = null;
             bool definitive = true;   // false si un probleme reseau empeche de conclure : on ne memorise pas "aucune pochette" dans ce cas
@@ -217,7 +250,8 @@ namespace Resona.Services
             catch { definitive = false; }
 
             // Pas de correspondance en ligne : envoi de la vraie pochette sur un hebergeur d'images temporaire (la description de l'option Discord l'explique).
-            if (url == null)
+            // (jamais pour la pochette d'un son de l'ami en ecoute a deux : on n'envoie pas ses images sur un hebergeur a sa place)
+            if (url == null && allowUpload)
             {
                 try { url = await UploadCoverAsync(localCoverPath); }
                 catch { definitive = false; }   // probleme reseau : on reessaiera au prochain changement de son
@@ -417,7 +451,7 @@ namespace Resona.Services
             catch { return null; }
         }
 
-        private static void Send(DiscordRpcClient client, Track track, bool isPlaying, DateTime? start, DateTime? end, string? coverUrl)
+        private static void Send(DiscordRpcClient client, Track track, bool isPlaying, DateTime? start, DateTime? end, string? coverUrl, bool together = false)
         {
             try
             {
@@ -428,6 +462,7 @@ namespace Resona.Services
                 string state = isPlaying
                     ? byArtist
                     : (fr ? "⏸ En pause" : "⏸ Paused") + (string.IsNullOrEmpty(artist) ? "" : " • " + artist);
+                if (together) state = (state.Trim().Length > 0 ? state + " • " : "") + (fr ? "🎧 Écoute à deux" : "🎧 Listening together");
                 if (string.IsNullOrWhiteSpace(state)) state = "Resona";
 
                 string album = string.IsNullOrWhiteSpace(track.Album) ? "Resona" : track.Album;
@@ -498,6 +533,7 @@ namespace Resona.Services
         {
             _watchdog?.Dispose();
             _watchdog = null;
+            CancelClear();
             if (_client != null)
             {
                 _client.Dispose();

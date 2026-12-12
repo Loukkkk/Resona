@@ -116,8 +116,21 @@ public sealed partial class MainWindow
             StartGrainTimer();
     }
 
+    /// <summary>Fenetre reduite / cachee : le grain anime s'arrete ; il repart au retour (meme cadence).</summary>
+    private void UpdateGrainForWindowState()
+    {
+        try
+        {
+            if (_isWindowHidden) { _grainTimer?.Stop(); return; }
+            var s = App.Settings.Current;
+            if (_grainFrames != null && s.GrainAnimated && s.GrainEnabled && AppGrainLayer?.Visibility == Visibility.Visible) StartGrainTimer();
+        }
+        catch { }
+    }
+
     private void StartGrainTimer()
     {
+        if (_isWindowHidden) return;
         if (_grainTimer == null)
         {
             _grainTimer = ((Window)this).DispatcherQueue.CreateTimer();

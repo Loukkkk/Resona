@@ -558,10 +558,24 @@ public sealed partial class LibraryPage : Page
 		}
 	}
 
+	private Microsoft.UI.Dispatching.DispatcherQueueTimer? _searchDebounce;
+
+	// Filtre et tri relances 150 ms apres la derniere frappe (et non a chaque lettre).
 	private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
 	{
-		_currentPage = 0;
-		ApplyFilter(SearchBox.Text);
+		if (_searchDebounce == null)
+		{
+			_searchDebounce = DispatcherQueue.CreateTimer();
+			_searchDebounce.Interval = TimeSpan.FromMilliseconds(150);
+			_searchDebounce.IsRepeating = false;
+			_searchDebounce.Tick += (s, a) =>
+			{
+				_currentPage = 0;
+				ApplyFilter(SearchBox?.Text ?? string.Empty);
+			};
+		}
+		_searchDebounce.Stop();
+		_searchDebounce.Start();
 	}
 
 	private async void DisplayLimitCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)

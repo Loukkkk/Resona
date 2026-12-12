@@ -137,7 +137,8 @@ public sealed class DjMixerEngine : IDisposable
     public void SetEqualizerEnabled(bool enabled) => _eq.SetEnabled(enabled);
     public void SetEqualizerBand(int index, float gainDb) => _eq.SetBand(index, gainDb);
 
-    private static double DbToLinear(double db) => Math.Min(Math.Pow(10, db / 20.0), 31.6);
+    // Gain de normalisation + decalage de la cible choisie dans les parametres.
+    private static double DbToLinear(double db) => Math.Min(Math.Pow(10, (db + NormalizationService.TargetOffsetDb) / 20.0), 31.6);
 
     // ───────── Controle ─────────
 

@@ -491,10 +491,6 @@ namespace Resona;
 							{
 								allNew.Add(track);
 								num++;
-								if (num % 50 == 0)
-								{
-									GC.Collect();
-								}
 							}
 						}
 					}
@@ -522,10 +518,6 @@ namespace Resona;
 						{
 						}
 						count++;
-						if (count % 50 == 0)
-						{
-							GC.Collect();
-						}
 					}
 				});
 			}

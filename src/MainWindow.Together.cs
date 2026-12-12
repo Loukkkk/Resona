@@ -109,12 +109,35 @@ public sealed partial class MainWindow
         if (_preTogetherFlagged) SetIsPlayingByPath(_preTogetherTrack!.FilePath, false);   // le moteur local est mis en pause : ce son n'est plus celui qui joue
         PauseLocalPlaybackForTogether();
         _togetherActive = true;
+        SetDiscordTogetherControl(true);   // Discord : la presence suit le son partage
         _togetherShownUid = null;
         _togetherTracks.Clear();
+        _togetherSeedList = (_queue == null || _queue.Count == 0) ? BuildTogetherSeedList() : null;   // jamais rien lance : une liste au hasard pour avoir une suite
         _manualQueue.Clear();
         SyncTogetherQueue(force: true);
         OnTogetherState();
         _queuePageInstance?.RefreshTogetherBanner();
+    }
+
+    /// <summary>
+    /// Quelqu'un entre en session sans avoir jamais lance de son (aucune liste de lecture) : il n'aurait aucune suite a annoncer dans Up next ni a enchainer.
+    /// On lui tire donc au hasard une liste de sons de sa bibliotheque ; elle devient sa liste de lecture quand c'est son tour (voir TogetherAutoAdvance).
+    /// </summary>
+    private List<Track>? _togetherSeedList;
+
+    private List<Track>? BuildTogetherSeedList()
+    {
+        if (_library == null || _library.Count == 0) return null;
+        var pool = _library.Where(t => !string.IsNullOrEmpty(t.FilePath)).ToList();
+        var picked = new List<Track>();
+        while (pool.Count > 0 && picked.Count < 30)
+        {
+            int i = Random.Shared.Next(pool.Count);
+            var t = pool[i];
+            pool.RemoveAt(i);
+            if (File.Exists(t.FilePath)) picked.Add(t);
+        }
+        return picked.Count > 0 ? picked : null;
     }
 
     private bool _togetherLastPlaying;   // derniere icone lecture/pause affichee pendant la session (pour reprendre l'ecoute en local a la sortie)
@@ -131,11 +154,13 @@ public sealed partial class MainWindow
             resumeTrack = _library.FirstOrDefault(t => string.Equals(t.FilePath, sessionTrack.FilePath, StringComparison.OrdinalIgnoreCase));
 
         _togetherActive = false;
+        SetDiscordTogetherControl(false);
         _togetherShownUid = null;
         _togetherPendingUid = null;
         _togetherSeekTick = 0;
         _togetherTracks.Clear();
         _togetherPreviewTracks.Clear();
+        _togetherSeedList = null;
         RestoreManualQueue();                    // relit SavedQueueIds (jamais modifie pendant la session) et rafraichit la page File d'attente
         if (_togetherFlaggedPath != null) { SetIsPlayingByPath(_togetherFlaggedPath, false); _togetherFlaggedPath = null; }
         if (_preTogetherFlagged && _preTogetherTrack != null && !string.IsNullOrEmpty(_preTogetherTrack.FilePath)) SetIsPlayingByPath(_preTogetherTrack.FilePath, true);
@@ -147,6 +172,7 @@ public sealed partial class MainWindow
         UpdateUpNextPanel();
         _queuePageInstance?.RefreshTogetherBanner();
         if (resumeTrack != null) ResumeLocalAfterTogether(resumeTrack, sessionPosSec, sessionWasPlaying);
+        else App.DiscordRpc?.UpdatePresence(_preTogetherTrack, isPlaying: false);   // fin de session sans reprise : plus de compteur (rien / son en pause)
     }
 
     /// <summary>Fin de session : le son en cours (le mien) continue dans le lecteur normal, a la meme position, en lecture ou en pause comme dans la session.</summary>
@@ -241,6 +267,7 @@ public sealed partial class MainWindow
         }
         ApplyTogetherUpNext();
         SyncTogetherIsPlaying();
+        UpdateDiscordTogether(force: false);
     }
 
     /// <summary>
@@ -315,6 +342,7 @@ public sealed partial class MainWindow
         if (_togetherPreviewTracks.TryGetValue(uid, out var preview)) preview.CoverArtPath = path;   // pochette d'un son "a venir" de l'ami (Up next)
         if (!_togetherTracks.TryGetValue(uid, out var t)) return;   // pas encore affiche : TogetherQueueTrack la prendra a la creation
         t.CoverArtPath = path;
+        if (ListenService.Instance.Current?.Uid == uid) UpdateDiscordTogether(force: true);   // la pochette de l'ami est arrivee : Discord la reprend
         if (_togetherPendingUid == uid) { FlushTogetherPending(uid); return; }   // affichage en attente de cette pochette : tout d'un coup, avec la bonne cover
         if (_togetherShownUid == uid && ReferenceEquals(_nowPlayingTrack, t))
         {
@@ -459,6 +487,7 @@ public sealed partial class MainWindow
     /// <summary>Appele par le minuteur du lecteur : la barre de progression suit la position partagee.</summary>
     private void TickTogether()
     {
+        UpdateDiscordTogether(force: false);   // barre Discord : suit les deplacements dans la barre de lecture
         var svc = ListenService.Instance;
         var cur = svc.Current;
         if (_togetherReplaySeekSec >= 0.0)
@@ -608,14 +637,13 @@ public sealed partial class MainWindow
     {
         if (!_togetherActive) return;
         bool manualKick = Environment.TickCount64 < _togetherManualAdvanceUntil;
-        try { Resona.Services.LogService.Write("Listen", "Enchainement : mode = " + _playbackMode + ", alternance = " + ListenService.Instance.AlternateMix + ", clic = " + manualKick); } catch { }
         if (_queue == null || _queue.Count == 0)
         {
             // Rien n'a jamais ete lance de mon cote (aucune liste de lecture) : avec l'alternance je pars quand meme de ma bibliotheque (son au hasard),
             // sinon l'ami enchainerait tout seul avec ses sons. Lecture simple : on s'arrete comme d'habitude, sauf clic sur Suivant / Lecture.
             if (ListenService.Instance.AlternateMix && (_playbackMode != PlaybackMode.Off || manualKick) && _library != null && _library.Count > 0)
             {
-                Track? seed = null;
+                Track? seed = _togetherSeedList?.FirstOrDefault(t => !string.IsNullOrEmpty(t.FilePath) && File.Exists(t.FilePath));
                 for (int i = 0; i < 40 && seed == null; i++)
                 {
                     var candidate = _library[Random.Shared.Next(_library.Count)];
@@ -624,7 +652,7 @@ public sealed partial class MainWindow
                 if (seed != null)
                 {
                     _togetherAutoAdvance = true;
-                    try { PlayTrack(seed, _library, isGoingBack: false, isGoingForward: false); }
+                    try { PlayTrack(seed, _togetherSeedList != null && _togetherSeedList.Contains(seed) ? _togetherSeedList : _library, isGoingBack: false, isGoingForward: false); }
                     finally { _togetherAutoAdvance = false; }
                     return;
                 }
@@ -759,32 +787,27 @@ public sealed partial class MainWindow
         var list = new List<Track>(_manualQueue);
         if (svc.AlternateMix)
         {
-            // Alternance : apres la file commune, un son de chacun. Le premier est celui de l'AUTRE personne que celle qui a joue le dernier son (file commune comprise).
-            var mine = TogetherFollowOnTracks(50);
-            var items = svc.SnapshotPeerUpcoming();
-            var theirs = items.Select(TogetherPreviewTrack).ToList();
-            bool meFirst = svc.NextChainerId == svc.Settings.SelfId;
-            int limit = list.Count + 60;
-            for (int i = 0; i < Math.Max(mine.Count, theirs.Count) && list.Count < limit; i++)
+            // Alternance : apres la file commune, un son de chacun, a tour de role (dans l'ordre des participants, en commencant par celui qui lance le prochain son).
+            var lists = new List<List<Track>>();
+            var keepAlt = new HashSet<string>();
+            foreach (string memberId in svc.AlternationOrder())
             {
-                if (meFirst)
-                {
-                    if (i < mine.Count) list.Add(mine[i]);
-                    if (i < theirs.Count) list.Add(theirs[i]);
-                }
-                else
-                {
-                    if (i < theirs.Count) list.Add(theirs[i]);
-                    if (i < mine.Count) list.Add(mine[i]);
-                }
+                if (memberId == svc.Settings.SelfId) { lists.Add(TogetherFollowOnTracks(50)); continue; }
+                var memberItems = svc.SnapshotUpcomingOf(memberId);
+                foreach (var mi in memberItems) keepAlt.Add(mi.Uid);
+                lists.Add(memberItems.Select(TogetherPreviewTrack).ToList());
             }
-            var keepAlt = new HashSet<string>(items.Select(i => i.Uid));
+            int limit = list.Count + 60;
+            int rows = lists.Count == 0 ? 0 : lists.Max(l => l.Count);
+            for (int i = 0; i < rows && list.Count < limit; i++)
+                foreach (var l in lists)
+                    if (i < l.Count && list.Count < limit) list.Add(l[i]);
             foreach (string stale in _togetherPreviewTracks.Keys.Where(key => !keepAlt.Contains(key)).ToList()) _togetherPreviewTracks.Remove(stale);
         }
         else if (svc.IsDriverMe) list.AddRange(TogetherFollowOnTracks(50));
         else
         {
-            var items = svc.SnapshotPeerUpcoming();
+            var items = svc.SnapshotUpcomingOf(svc.EffectiveDriverId);
             foreach (var it in items) list.Add(TogetherPreviewTrack(it));
             var keep = new HashSet<string>(items.Select(i => i.Uid));
             foreach (string stale in _togetherPreviewTracks.Keys.Where(key => !keep.Contains(key)).ToList()) _togetherPreviewTracks.Remove(stale);
@@ -798,7 +821,11 @@ public sealed partial class MainWindow
     private List<Track> TogetherFollowOnTracks(int max)
     {
         var list = new List<Track>();
-        if (_queue == null || _queue.Count == 0) return list;
+        if (_queue == null || _queue.Count == 0)
+        {
+            if (_togetherSeedList != null) list.AddRange(_togetherSeedList.Take(max));   // aucune liste lancee : la liste tiree au hasard a l'arrivee
+            return list;
+        }
         switch (_playbackMode)
         {
             case PlaybackMode.RepeatOne:

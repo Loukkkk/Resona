@@ -112,7 +112,10 @@ namespace Resona;
 				StorageFile file = await picker.PickSingleFileAsync();
 				if (file != (StorageFile)null)
 				{
-					coverPath = file.Path;
+					// Image non carree : fenetre de recadrage pour choisir la zone gardee (une image carree est utilisee telle quelle).
+					string? chosenCover = await Resona.Helpers.CoverCropper.PickAreaAsync(file.Path, ((UIElement)ContentFrame).XamlRoot, changeCoverBtn);
+					if (chosenCover == null) return;
+					coverPath = chosenCover;
 					BitmapImage bmp2 = CoverCacheService.GetBitmap(coverPath, 140);
 					if (bmp2 != (BitmapImage)null)
 					{
@@ -276,19 +279,12 @@ namespace Resona;
 				TextWrapping = TextWrapping.Wrap,
 				Visibility = Visibility.Collapsed
 			};
-			((ButtonBase)searchTagsBtn).Click += (RoutedEventHandler)async delegate
+			// Etat de la recherche de metadonnees : les resultats sont proposes a l'utilisateur, qui choisit le bon (voir le clic sur "Rechercher metadonnees" plus bas).
+			Flyout? candidatesFlyout = null;
+			List<AutoTagCandidate>? lastCandidates = null;
+			string lastCandidatesKey = "";
+			void ApplyResultToFields(AutoTagResult? result2)
 			{
-				((Control)searchTagsBtn).IsEnabled = false;
-				object originalContent = ((ContentControl)searchTagsBtn).Content;
-				((ContentControl)searchTagsBtn).Content = (object)new TextBlock
-				{
-					Text = (Strings.Current.IsFr ? "Recherche en cours..." : "Searching..."),
-					TextWrapping = TextWrapping.Wrap,
-					TextAlignment = TextAlignment.Center
-				};
-				AutoTagResult result2 = await AutoTagService.LookupAsync(artistBox.Text, titleBox.Text, track.Duration, track.FilePath);
-				((ContentControl)searchTagsBtn).Content = originalContent;
-				((Control)searchTagsBtn).IsEnabled = true;
 				if (result2 != null)
 				{
 					if (!string.IsNullOrWhiteSpace(result2.Title))
@@ -334,7 +330,143 @@ namespace Resona;
 					statusTextBlock.Text = (Strings.Current.IsFr ? "\u26a0\ufe0f Aucune donn\u00e9e trouv\u00e9e \u2014 remplis manuellement." : "\u26a0\ufe0f No data found \u2014 fill manually.");
 					((UIElement)statusTextBlock).Visibility = Visibility.Visible;
 				}
+			}
+
+			// Bouton "Rechercher metadonnees" : propose plusieurs resultats de differentes sources, c'est l'utilisateur qui choisit le bon.
+			((ButtonBase)searchTagsBtn).Click += (RoutedEventHandler)async delegate
+			{
+				((Control)searchTagsBtn).IsEnabled = false;
+				object originalContent = ((ContentControl)searchTagsBtn).Content;
+				((ContentControl)searchTagsBtn).Content = (object)new TextBlock
+				{
+					Text = (Strings.Current.IsFr ? "Recherche en cours..." : "Searching..."),
+					TextWrapping = TextWrapping.Wrap,
+					TextAlignment = TextAlignment.Center
+				};
+				try
+				{
+					// Memes champs que la derniere recherche : on rouvre la liste sans relancer les requetes.
+					string searchKey = artistBox.Text + "\u0001" + titleBox.Text;
+					if (lastCandidates == null || lastCandidatesKey != searchKey)
+					{
+						bool fieldsEdited = artistBox.Text != track.Artist || titleBox.Text != track.Title;
+						lastCandidates = await AutoTagService.SearchCandidatesAsync(artistBox.Text, titleBox.Text, track.Duration, track.FilePath, fieldsEdited);
+						lastCandidatesKey = searchKey;
+					}
+				}
+				catch
+				{
+					lastCandidates = null;
+				}
+				((ContentControl)searchTagsBtn).Content = originalContent;
+				((Control)searchTagsBtn).IsEnabled = true;
+				if (lastCandidates == null || lastCandidates.Count == 0)
+				{
+					ApplyResultToFields(null);
+					return;
+				}
+				ShowCandidatesFlyout(lastCandidates);
 			};
+
+			void ShowCandidatesFlyout(List<AutoTagCandidate> candidates)
+			{
+				StackPanel rows = new StackPanel { Spacing = 4.0 };
+				foreach (AutoTagCandidate candidate in candidates)
+				{
+					rows.Children.Add(BuildCandidateRow(candidate));
+				}
+				TextBlock header = new TextBlock
+				{
+					Text = (Strings.Current.IsFr ? "Choisis le bon résultat :" : "Pick the right result:"),
+					FontSize = 12.0,
+					Opacity = 0.7,
+					Margin = new Thickness(2.0, 0.0, 0.0, 6.0)
+				};
+				ScrollViewer scroll = new ScrollViewer { MaxHeight = 380.0, Width = 440.0, Content = rows };
+				StackPanel panel = new StackPanel();
+				panel.Children.Add(header);
+				panel.Children.Add(scroll);
+				candidatesFlyout = new Flyout { Content = panel, Placement = FlyoutPlacementMode.Bottom };
+				candidatesFlyout.ShowAt((FrameworkElement)searchTagsBtn);
+			}
+
+			Button BuildCandidateRow(AutoTagCandidate candidate)
+			{
+				AutoTagResult r = candidate.Result;
+				Border thumb = new Border
+				{
+					Width = 48.0,
+					Height = 48.0,
+					CornerRadius = new CornerRadius(6.0),
+					Background = (Brush)Application.Current.Resources["AppSurfaceBrush"],
+					VerticalAlignment = VerticalAlignment.Center
+				};
+				if (!string.IsNullOrWhiteSpace(r.CoverPath) && Uri.TryCreate(r.CoverPath, UriKind.Absolute, out Uri? coverUri))
+				{
+					try
+					{
+						thumb.Background = new ImageBrush { ImageSource = new BitmapImage { UriSource = coverUri, DecodePixelWidth = 96 }, Stretch = Stretch.UniformToFill };
+					}
+					catch
+					{
+					}
+				}
+				else
+				{
+					thumb.Child = new FontIcon
+					{
+						Glyph = "\ue93c",
+						FontSize = 20.0,
+						Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
+						HorizontalAlignment = HorizontalAlignment.Center,
+						VerticalAlignment = VerticalAlignment.Center
+					};
+				}
+				string details = string.Join(" \u00b7 ", new[] { r.Artist, r.Album, r.Year?.ToString() }.Where(s => !string.IsNullOrWhiteSpace(s)));
+				StackPanel texts = new StackPanel { Spacing = 1.0, VerticalAlignment = VerticalAlignment.Center };
+				texts.Children.Add(new TextBlock { Text = r.Title ?? "", FontWeight = FontWeights.SemiBold, FontSize = 13.0, TextTrimming = TextTrimming.CharacterEllipsis });
+				texts.Children.Add(new TextBlock { Text = details, FontSize = 11.0, Opacity = 0.75, TextTrimming = TextTrimming.CharacterEllipsis });
+				texts.Children.Add(new TextBlock { Text = candidate.Source, FontSize = 10.0, Opacity = 0.5, TextTrimming = TextTrimming.CharacterEllipsis });
+				Grid rowGrid = new Grid { ColumnSpacing = 10.0 };
+				rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+				rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+				Grid.SetColumn(texts, 1);
+				rowGrid.Children.Add(thumb);
+				rowGrid.Children.Add(texts);
+				Button rowButton = new Button
+				{
+					Content = rowGrid,
+					HorizontalAlignment = HorizontalAlignment.Stretch,
+					HorizontalContentAlignment = HorizontalAlignment.Stretch,
+					Padding = new Thickness(8.0, 6.0, 8.0, 6.0)
+				};
+				rowButton.Click += async delegate
+				{
+					await ApplyCandidateAsync(candidate);
+				};
+				return rowButton;
+			}
+
+			async Task ApplyCandidateAsync(AutoTagCandidate candidate)
+			{
+				candidatesFlyout?.Hide();
+				try
+				{
+					if (!string.IsNullOrEmpty(candidate.Mbid))
+					{
+						statusTextBlock.Text = (Strings.Current.IsFr ? "Chargement des détails..." : "Loading details...");
+						((UIElement)statusTextBlock).Visibility = Visibility.Visible;
+					}
+					AutoTagResult chosen = await AutoTagService.ResolveCandidateAsync(candidate);
+					ApplyResultToFields(chosen);
+					statusTextBlock.Text = (Strings.Current.IsFr ? "\u2705 Résultat appliqué : " : "\u2705 Result applied: ") + candidate.Source;
+				}
+				catch
+				{
+					statusTextBlock.Text = (Strings.Current.IsFr ? "\u26a0\ufe0f Impossible d'appliquer ce résultat." : "\u26a0\ufe0f Could not apply this result.");
+				}
+				((UIElement)statusTextBlock).Visibility = Visibility.Visible;
+			}
 			((ButtonBase)resetTagsBtn).Click += (RoutedEventHandler)delegate
 			{
 				titleBox.Text = track.Title;
@@ -500,7 +632,7 @@ namespace Resona;
 								CenterCloseButton = true,
 								Content = new TextBlock
 								{
-									Text = (Strings.Current.IsFr ? "Choisis une autre image.\n" : "Pick another image.\n") + ex.Message,
+									Text = (Strings.Current.IsFr ? "Choisis une autre image.\n" : "Pick another image.\n") + FriendlyFileError(ex),
 									TextWrapping = TextWrapping.Wrap
 								},
 								CloseButtonText = "OK",
@@ -537,7 +669,7 @@ namespace Resona;
 								{
 									Text = (Strings.Current.IsFr
 										? "Les modifications sont enregistrées dans Resona, mais pas dans le fichier :\n"
-										: "Your changes are saved in Resona, but not in the file:\n") + writeResult.Error,
+										: "Your changes are saved in Resona, but not in the file:\n") + FriendlyFileError(writeResult.Error),
 									TextWrapping = TextWrapping.Wrap
 								},
 								CloseButtonText = "OK",
@@ -613,6 +745,25 @@ namespace Resona;
 				return true;
 			}
 			return false;
+		}
+
+		/// <summary>Message d'erreur dans la langue de l'app : les messages .NET / Windows suivent la langue du systeme, d'ou des fenetres moitie francais, moitie anglais.</summary>
+		private static string FriendlyFileError(Exception ex) => ex is HttpRequestException
+			? (Strings.Current.IsFr ? "Le site n'a pas répondu ou a refusé la demande." : "The site did not respond or refused the request.")
+			: FriendlyFileError(ex.Message);
+
+		private static string FriendlyFileError(string? raw)
+		{
+			bool fr = Strings.Current.IsFr;
+			string text = raw ?? "";
+			string low = text.ToLowerInvariant();
+			if (low.Contains("being used by another process") || low.Contains("utilisé par un autre processus") || low.Contains("sharing violation"))
+				return fr ? "Le fichier est utilisé par un autre programme (ou en cours de diffusion). Ferme-le puis réessaie." : "The file is being used by another program (or is being streamed). Close it and try again.";
+			if (low.Contains("access to the path") || low.Contains("access is denied") || low.Contains("accès refusé") || low.Contains("l'accès au chemin") || low.Contains("read-only") || low.Contains("lecture seule"))
+				return fr ? "Accès refusé : le fichier est en lecture seule ou protégé." : "Access denied: the file is read-only or protected.";
+			if (low.Contains("could not find") || low.Contains("introuvable") || low.Contains("no such file"))
+				return fr ? "Fichier introuvable." : "File not found.";
+			return text;
 		}
 
 		public async void ShowTrackInfo(Track track)

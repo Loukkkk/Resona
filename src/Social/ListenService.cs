@@ -17,15 +17,16 @@ public sealed class FriendEntry
     public string Id { get; set; } = "";
     public string Name { get; set; } = "?";
     public bool Confirmed { get; set; }
+    /// <summary>Cle publique de l'ami (SPKI, base64) : sert a chiffrer les messages pour lui. Vide tant qu'on ne la connait pas (ancien ami : elle est apprise a son premier message).</summary>
+    public string Key { get; set; } = "";
 }
 
 /// <summary>Reglages propres a "Ecoute a deux" (fichier listen.json, separe de settings.json).</summary>
 public sealed class ListenSettings
 {
     public string SelfId { get; set; } = Guid.NewGuid().ToString("N");
-    /// <summary>Adresse WebSocket du serveur de presence (wss://.../ws). Vide = fonction amis desactivee.</summary>
-    public string PresenceUrl { get; set; } = "";
-    public bool PresenceEnabled { get; set; } = false;
+    /// <summary>Fonction amis activee (presence et invitations par les relais MQTT publics, sans serveur a configurer).</summary>
+    public bool PresenceEnabled { get; set; } = true;
     public bool DoNotDisturb { get; set; } = false;
     public List<FriendEntry> Friends { get; set; } = new();
     public string Name { get; set; } = Environment.UserName;
@@ -49,7 +50,7 @@ public sealed class ListenSettings
 /// Quand un son se termine : 1) la file commune est jouee en priorite ; 2) si elle est vide, c'est la personne qui a lance / passe un son
 /// manuellement en dernier (Driver) qui enchaine avec SES propres sons, selon SES reglages (FallbackAdvance).
 /// </summary>
-public sealed class ListenService
+public sealed partial class ListenService
 {
     public static ListenService Instance { get; } = new();
 
@@ -60,7 +61,7 @@ public sealed class ListenService
     private readonly ClockSync _clock = new();
     private readonly List<QueueItem> _history = new();   // sons deja joues pendant la session (le plus recent en dernier) : suit les memes evenements chez les deux pairs, sert au bouton "precedent"
     private const int MaxHistory = 100;
-    private List<QueueItem> _peerUpcoming = new();     // sons a venir annonces par l'ami quand c'est LUI le "Driver" (affichage seulement : jamais joues d'ici)
+    private readonly Dictionary<string, List<QueueItem>> _upcomingBy = new();     // sons a venir annonces par chaque autre participant (cle = son identifiant) quand c'est LUI le "Driver" ou avec l'alternance (affichage seulement : jamais joues d'ici)
     private string _lastUpSig = "";                    // signature de la derniere liste annoncee (evite de renvoyer la meme)
     private ListenOutput? _output;
     private ListenStreamReceiver? _receiver;
@@ -72,9 +73,12 @@ public sealed class ListenService
     private double _effEndMs;
     private bool _fxActive, _fxParty, _fxSkip;          // options communes de la session : mode soiree / saut des silences
     private bool _lastSeenParty, _lastSeenSkip;         // derniere valeur lue dans MES reglages (detecte un changement fait pendant la session)
-    private ListenPeer? _peer;
+    private ISessionPeer? _peer;
+    private PeerLink? _link;                           // la liaison avec l'autre participant (peer + horloge + identite) ; _peer en est l'acces direct
+    /// <summary>Version du protocole de session (3 = sessions a plusieurs). Annoncee dans "hello".</summary>
+    public const int ProtocolVersion = 3;
     private long _lastRxTick;                          // dernier message recu de l'ami (TickCount64) : sert a detecter un ami disparu sans prevenir
-    private const int PeerTimeoutMs = 10000;           // ping toutes les 2 s : 10 s sans aucune nouvelle = ami parti (Alt+F4 brutal, crash, coupure reseau)
+    private const int PeerTimeoutMs = 30000;           // ping toutes les 2 s : 30 s sans rien recevoir (message, audio ou fichier) = ami parti (crash, coupure reseau)
     private CancellationTokenSource? _pingCts;
     private bool _sessionActive;
     private double _masterVolume = 1.0;                                       // volume du lecteur principal (0..1) : l'ecoute a deux le suit, pas de reglage propre
@@ -88,6 +92,28 @@ public sealed class ListenService
     public QueueItem? Current { get; private set; }
     public string PeerName { get; private set; } = "";
     public string PeerId { get; private set; } = "";
+    /// <summary>Participants de la session, moi en premier. (Pour l'instant : moi + l'autre ; en session a plusieurs : la liste annoncee par l'hote.)</summary>
+    public List<SessionMember> Members
+    {
+        get
+        {
+            lock (_gate)
+            {
+                var list = new List<SessionMember> { new SessionMember { Id = Settings.SelfId, Name = Settings.Name } };
+                var hub = _hub;
+                if (hub != null)
+                {
+                    foreach (var l in hub.Links) if (l.Identified) list.Add(new SessionMember { Id = l.Id, Name = l.Name, Rtt = RoundRtt(l.Clock.RttMs) });
+                    return list;
+                }
+                var roster = _roster;
+                if (roster != null) return roster.ToList();
+                var lk = _link;
+                if (lk != null && !string.IsNullOrEmpty(lk.Id)) list.Add(new SessionMember { Id = lk.Id, Name = lk.Name });
+                return list;
+            }
+        }
+    }
     /// <summary>Identifiant de la derniere personne ayant lance / passe un son manuellement (c'est elle qui enchaine quand la file est vide).</summary>
     public string Driver { get; private set; } = "";
     /// <summary>Qui enchaine quand la file commune est vide : le Driver, sinon le proprietaire du son en cours (meme regle que l'enchainement automatique).</summary>
@@ -104,8 +130,11 @@ public sealed class ListenService
     /// <summary>Qui lance le son suivant quand la file commune est vide : avec l'alternance, l'AUTRE personne que celle qui vient de jouer ; sinon le Driver.</summary>
     private string ChainerId(string? lastOwnerId)
     {
-        if (AlternateMix && !string.IsNullOrEmpty(lastOwnerId) && !string.IsNullOrEmpty(PeerId))
-            return lastOwnerId == Settings.SelfId ? PeerId : Settings.SelfId;
+        if (AlternateMix && !string.IsNullOrEmpty(lastOwnerId))
+        {
+            string? next = NextMemberAfter(lastOwnerId);   // tour de role entre tous les participants (a deux : l'autre personne)
+            if (next != null) return next;
+        }
         return string.IsNullOrEmpty(Driver) ? (lastOwnerId ?? "") : Driver;
     }
 
@@ -147,7 +176,7 @@ public sealed class ListenService
     public void PassFallbackToPeer()
     {
         if (!AlternateMix || _chainPassed) return;
-        _peer?.SendControl(new CtlMsg { T = "chain" });
+        _peer?.SendControl(new CtlMsg { T = "chain", To = NextMemberAfterMe() });
     }
     public bool IsConnected => _peer?.IsConnected == true;
     public bool IsStreamingMine => _sender != null;
@@ -175,6 +204,7 @@ public sealed class ListenService
     private ListenService()
     {
         LoadSettings();
+        try { if (Directory.Exists(StreamCopyDir)) Directory.Delete(StreamCopyDir, true); } catch { }   // copies de diffusion d'une session precedente interrompue
         // Fermeture normale de l'appli (Alt+F4, croix...) sans passer par "Quitter la session" : on previent l'ami tout de suite au lieu de le laisser attendre.
         try { AppDomain.CurrentDomain.ProcessExit += (s, e) => SayByeOnExit(); } catch { }
         // L'identifiant de session est l'identifiant public de l'identite signee (celui vu par les amis).
@@ -229,7 +259,11 @@ public sealed class ListenService
     public List<QueueItem> SnapshotQueue() { lock (_gate) return Queue.ToList(); }
 
     /// <summary>Sons a venir annonces par l'ami (quand c'est lui le Driver). Affichage seulement.</summary>
-    public List<QueueItem> SnapshotPeerUpcoming() { lock (_gate) return _peerUpcoming.ToList(); }
+    /// <summary>Sons a venir annonces par les autres participants, mis bout a bout. Affichage seulement.</summary>
+    public List<QueueItem> SnapshotPeerUpcoming() { lock (_gate) return _upcomingBy.Values.SelectMany(v => v).ToList(); }
+
+    /// <summary>Sons a venir annonces par un participant precis (quand il enchaine, ou avec l'alternance). Affichage seulement : jamais joues d'ici.</summary>
+    public List<QueueItem> SnapshotUpcomingOf(string id) { lock (_gate) return _upcomingBy.TryGetValue(id, out var l) ? l.ToList() : new List<QueueItem>(); }
 
     /// <summary>Le Driver (moi) annonce a l'ami la suite de MES sons (celle que j'enchainerai), pour qu'il l'affiche dans Up next. Rien n'est envoye si la liste n'a pas change.</summary>
     public void PublishUpcoming(List<QueueItem> items, IList<string?>? coverPaths = null)
@@ -268,6 +302,7 @@ public sealed class ListenService
                 try
                 {
                     byte[]? jpg = await ListenCover.EncodeThumbnailAsync(path);
+                    if (jpg != null) lock (_gate) _coverBytes[uid] = jpg;
                     if (jpg == null) continue;
                     string b64 = Convert.ToBase64String(jpg);
                     int total = (b64.Length + ListenCover.ChunkChars - 1) / ListenCover.ChunkChars;
@@ -301,13 +336,36 @@ public sealed class ListenService
 
     // ---- Connexion --------------------------------------------------------------------------------------------------
 
-    private ListenPeer NewPeer()
+    private ListenPeer NewPeer(bool asHost = false, string? friendId = null)
     {
-        Disconnect(false);
+        bool addToSession;
+        lock (_gate) addToSession = asHost && _hub != null && _sessionActive;   // un invite de plus pour une session deja ouverte : on ne coupe rien
+        if (!addToSession) Disconnect(false);
         var p = new ListenPeer();
-        p.ConnectionChanged += OnConnectionChanged;
-        p.Control += m => { Volatile.Write(ref _lastRxTick, Environment.TickCount64); OnControl(m); };
-        p.Audio += pkt => _receiver?.OnPacket(pkt);
+        if (asHost)
+        {
+            // Cote hote : une liaison par invite, toutes regroupees derriere le GroupHub (qui joue le role de "_peer").
+            var hostLink = new PeerLink(p, new ClockSync()) { PendingFor = friendId };
+            Volatile.Write(ref hostLink.LastRxTick, Environment.TickCount64);
+            GroupHub hub;
+            lock (_gate)
+            {
+                if (_hub == null) { _hub = new GroupHub(); _hub.SlowChanged += HostOnLinkSlow; _peer = _hub; _clock.SetIdentity(); }
+                hub = _hub;
+            }
+            hub.Add(hostLink);
+            p.ConnectionChanged += c => OnHostLinkConnection(hostLink, c);
+            p.Control += m => OnHostLinkControl(hostLink, m);
+            p.Audio += pkt => { Volatile.Write(ref hostLink.LastRxTick, Environment.TickCount64); OnHostLinkAudio(hostLink, pkt); };
+            p.FileData += _ => Volatile.Write(ref hostLink.LastRxTick, Environment.TickCount64);   // un transfert en cours prouve aussi que l'ami est la
+        }
+        else
+        {
+            p.ConnectionChanged += OnConnectionChanged;
+            p.Control += m => { Volatile.Write(ref _lastRxTick, Environment.TickCount64); OnControl(m); };
+            p.Audio += pkt => { Volatile.Write(ref _lastRxTick, Environment.TickCount64); _receiver?.OnPacket(pkt); };
+            p.FileData += _ => Volatile.Write(ref _lastRxTick, Environment.TickCount64);
+        }
         // Les octets d'un fichier sont ecrits sur disque dans une tache a part : le thread de reception reseau (partage avec l'audio) n'est jamais bloque par le disque.
         var fileQueue = System.Threading.Channels.Channel.CreateUnbounded<byte[]>(new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
         _ = Task.Run(async () =>
@@ -315,14 +373,23 @@ public sealed class ListenService
             try { await foreach (var chunk in fileQueue.Reader.ReadAllAsync()) OnFileData(chunk); }
             catch (Exception ex) { try { LogService.Write("Listen", ex, "File de reception de fichier"); } catch { } }
         });
-        p.FileData += data => fileQueue.Writer.TryWrite(data);
-        _peer = p;
+        p.FileData += data =>
+        {
+            if (asHost)
+            {
+                // Octets d'un fichier envoye par un invite a un AUTRE invite : l'hote ne fait que les transmettre (jamais ecrits chez lui).
+                var fromLink = _hub?.Links.FirstOrDefault(x => ReferenceEquals(x.Peer, p));
+                if (fromLink != null && HostRelayFile(fromLink, data)) return;
+            }
+            fileQueue.Writer.TryWrite(data);
+        };
+        if (!asHost) { _peer = p; _link = new PeerLink(p, _clock); }
         return p;
     }
 
-    public async Task<string> CreateInviteAsync()
+    public async Task<string> CreateInviteAsync(string? friendId = null)
     {
-        var p = NewPeer();
+        var p = NewPeer(true, friendId);
         SetStatus(Strings.Current.IsFr ? "Préparation de l'invitation…" : "Preparing invitation…");
         _isInviter = true;
         string code = await p.CreateInviteAsync();
@@ -340,21 +407,24 @@ public sealed class ListenService
         return reply;
     }
 
-    public void CompleteInvite(string replyCode)
+    public void CompleteInvite(string replyCode, string? friendId = null)
     {
-        _peer?.CompleteInvite(replyCode);
+        var hub = _hub;
+        var target = hub != null ? hub.FindPending(friendId)?.Peer : _peer as ListenPeer;
+        if (target == null) throw new InvalidOperationException(Strings.Current.IsFr ? "Aucune invitation en cours." : "No invitation in progress.");
+        target.CompleteInvite(replyCode);
         SetStatus(Strings.Current.IsFr ? "Connexion en cours…" : "Connecting…");
     }
 
     public void Disconnect(bool notify = true)
     {
-        ListenPeer? p;
+        ISessionPeer? p;
         bool was;
         lock (_gate)
         {
             was = _sessionActive;
             _sessionActive = false;
-            p = _peer; _peer = null;
+            p = _peer; _peer = null; _link = null; _hub = null; _roster = null; _curSid = 0;
             try { _pingCts?.Cancel(); } catch { }
             _pingCts = null;
             StopSenderLocked();
@@ -373,18 +443,20 @@ public sealed class ListenService
             _coverSent.Clear();
             _coverFiles.Clear();
             _coverParts.Clear();
+            ClearGroupCaches();
             try { if (Directory.Exists(ListenCover.CacheDir)) Directory.Delete(ListenCover.CacheDir, true); } catch { }
+            ScheduleStreamCopiesCleanup();
             Current = null;
             IsPaused = false;
             Driver = "";
-            _peerUpcoming = new(); _lastUpSig = "";
+            _upcomingBy.Clear(); _lastUpSig = "";
             PeerName = ""; PeerId = "";
             _clock.Reset();
-            Volatile.Write(ref _peerFadeMs, 0); _lastSentFade = -1;
+            Volatile.Write(ref _peerFadeMs, 0); _lastSentFade = -1; _nzBy.Clear(); _xfBy.Clear(); _peerWantsNormalization = false;
         }
         if (p != null)
         {
-            p.ConnectionChanged -= OnConnectionChanged;
+            if (p is ListenPeer lp) lp.ConnectionChanged -= OnConnectionChanged;
             if (notify && was)
             {
                 // Depart voulu (« Quitter la session ») : on previent l'ami pour qu'il ait sa bulle « a quitte la session », puis on ferme la liaison apres un court delai (le temps que le message parte).
@@ -420,7 +492,7 @@ public sealed class ListenService
             });
             Volatile.Write(ref _lastRxTick, Environment.TickCount64);
             BeginSessionFx();   // mode soiree / silences desactives des deux cotes ; ensuite ils se reglent en commun
-            _peer?.SendControl(new CtlMsg { T = "hello", Id = Settings.SelfId, Name = Settings.Name });
+            _peer?.SendControl(new CtlMsg { T = "hello", Id = Settings.SelfId, Name = Settings.Name, V = ProtocolVersion });
             StartPing();
             SetStatus(Strings.Current.IsFr ? "Connecté." : "Connected.");
             try { SessionChanged?.Invoke(true); } catch { }
@@ -459,7 +531,7 @@ public sealed class ListenService
             while (!cts.IsCancellationRequested)
             {
                 _peer?.SendControl(new CtlMsg { T = "ping", A = ListenClock.NowMs });
-                if (n == 0) _peer?.SendControl(new CtlMsg { T = "alt", A = AlternateMix ? 1 : 0, B = 1 });   // reconciliation de l'alternance a la connexion
+                if (n == 0) _peer?.SendControl(new CtlMsg { T = "alt", A = AlternateMix ? 1 : 0, B = _isInviter ? 0 : 1 });   // reconciliation de l'alternance a la connexion
                 if (n == 0 && _isInviter && RepeatModeProvider != null)   // mode de lecture : celui de la personne qui invite devient celui des deux
                 {
                     try { _peer?.SendControl(new CtlMsg { T = "rep", A = RepeatModeProvider(), B = 1 }); } catch { }
@@ -489,20 +561,24 @@ public sealed class ListenService
             switch (m.T)
             {
                 case "hello":
-                    PeerId = m.Id ?? ""; PeerName = string.IsNullOrWhiteSpace(m.Name) ? "?" : m.Name!;
-                    try { LogService.Write("Listen", "Ami identifie : " + PeerName + " (" + PeerId + (PeerId == Settings.SelfId ? " = MON IDENTIFIANT : identites identiques !" : "") + ")"); } catch { }
+                    PeerId = m.Id ?? ""; if (_roster == null) PeerName = string.IsNullOrWhiteSpace(m.Name) ? "?" : m.Name!;
+                    { var lk = _link; if (lk != null) { lk.Id = PeerId; lk.Name = PeerName; lk.Protocol = m.V ?? 2; } }
                     Changed();
                     break;
                 case "nz":
                     // L'ami veut (ou ne veut plus) la normalisation : s'il la veut, je calcule le gain de MON son en cours.
-                    _peerWantsNormalization = (m.A ?? 0) > 0.5;
+                    // Un participant veut (ou ne veut plus) la normalisation : je calcule le gain de MON son en cours des qu'au moins un le veut.
+                    { bool want = (m.A ?? 0) > 0.5; lock (_gate) { _nzBy[m.From ?? PeerId] = want; _peerWantsNormalization = _nzBy.Values.Any(v => v); } }
                     if (_peerWantsNormalization) PublishGain();
                     break;
                 case "ng":
                     // Gain du son que l'ami me diffuse.
                     if (m.Sid.HasValue && m.A.HasValue) { EnsureOutput(); _output!.Player.SetStreamGain(m.Sid.Value, m.A.Value); }
                     break;
-                case "getfile": HandleFileRequest(m.Id); break;
+                case "getfile":
+                    if (m.Id != null) lock (_promptGate) _fileRequester[m.Id] = m.From ?? PeerId;   // qui demande ce son (en session a plusieurs, l'hote relaie avec l'expediteur d'origine)
+                    HandleFileRequest(m.Id);
+                    break;
                 case "fileinfo": BeginReceive(m); break;
                 case "filego": _fileGo?.TrySetResult(true); break;
                 case "filefail":
@@ -527,17 +603,16 @@ public sealed class ListenService
                     if (m.A.HasValue && m.B.HasValue) { _clock.AddSample(m.A.Value, m.B.Value, ListenClock.NowMs); Changed(); }
                     break;
                 case "nudge":
-                    NotifyUser(PeerName, string.IsNullOrWhiteSpace(m.Text) ? (Strings.Current.IsFr ? "t'envoie un signe 👋" : "nudged you 👋") : m.Text!);
+                    NotifyUser(NameOf(m.From), string.IsNullOrWhiteSpace(m.Text) ? (Strings.Current.IsFr ? "t'envoie un signe 👋" : "nudged you 👋") : m.Text!);
                     break;
                 case "react":
-                    try { ReactionReceived?.Invoke(PeerName, m.Text ?? "", m.Name ?? ""); } catch { }
+                    try { ReactionReceived?.Invoke(NameOf(m.From), m.Text ?? "", m.Name ?? ""); } catch { }
                     FlashTaskbar();
                     break;
                 case "chain":
                 {
                     // L'ami n'avait aucun son a enchainer : c'est a moi (si plus rien ne joue et que la file commune est vide).
                     bool idle;
-                    try { LogService.Write("Listen", "L'ami me passe l'enchainement (alternance = " + AlternateMix + ")"); } catch { }
                     lock (_gate) idle = Current == null && _sender == null && Queue.Count == 0;
                     var chainWin = App.MainWindowInstance;
                     if (!idle || !AlternateMix || chainWin == null) break;
@@ -561,9 +636,8 @@ public sealed class ListenService
                         bool altBefore, altAfter;
                         lock (_gate) { altBefore = AlternateMix; AlternateMix = hello ? (AlternateMix || theirs) : theirs; altAfter = AlternateMix; _lastUpSig = ""; }
                         SaveSettings();
-                        try { LogService.Write("Listen", "Alternance : " + (hello ? "annonce a la connexion" : "changement de l'ami") + " (ami : " + theirs + ", moi avant : " + altBefore + ", maintenant : " + altAfter + ")"); } catch { }
                         if (altBefore != altAfter)
-                            NotifyUser(PeerName, altAfter
+                            NotifyUser(NameOf(m.From), altAfter
                                 ? (Strings.Current.IsFr ? "Alternance des sons activée." : "Alternate tracks turned on.")
                                 : (Strings.Current.IsFr ? "Alternance des sons désactivée." : "Alternate tracks turned off."));
                         Changed();
@@ -572,18 +646,16 @@ public sealed class ListenService
                 case "rep":
                     {
                         int repMode = (int)Math.Round(m.A ?? 0);
-                        try { LogService.Write("Listen", "Mode de lecture : " + ((m.B ?? 0) > 0.5 ? "annonce a la connexion" : "change par l'ami") + " (" + repMode + ")"); } catch { }
                         try { RepeatModeReceived?.Invoke(repMode); } catch { }
                     }
                     break;
                 case "drv":
-                    lock (_gate) { Driver = m.Id ?? ""; if (!AlternateMix) _peerUpcoming = new(); }   // (avec l'alternance, la suite de l'ami reste valable)   // la liste annoncee avant ne vaut plus : le nouveau Driver renvoie la sienne
+                    lock (_gate) { Driver = m.Id ?? ""; if (!AlternateMix) _upcomingBy.Clear(); }   // (avec l'alternance, la suite de l'ami reste valable)   // la liste annoncee avant ne vaut plus : le nouveau Driver renvoie la sienne
                     Changed();
                     break;
                 case "up":
                     // Sons a venir du Driver (l'ami) : seulement affiches dans Up next.
-                    lock (_gate) _peerUpcoming = m.Queue ?? new();
-                    try { LogService.Write("Listen", "Suite annoncee par l'ami : " + (m.Queue?.Count ?? 0) + " son(s)"); } catch { }
+                    lock (_gate) _upcomingBy[m.From ?? PeerId] = m.Queue ?? new();
                     Changed();
                     break;
                 case "qadd":
@@ -621,7 +693,7 @@ public sealed class ListenService
                             else { StopSenderLocked(); StopTailLocked(); }   // l'ami a pris la main : je ne diffuse plus rien
                             if (m.Act == "back") RemoveFromHistoryLocked(m.Item.Uid);                                  // retour en arriere : le son revient d'entre les deja-joues
                             else if (Current != null && Current.Uid != m.Item.Uid) PushHistoryLocked(Current);   // le son remplace entre dans l'historique
-                            Current = m.Item;
+                            Current = m.Item; _curSid = m.Sid ?? 0;
                             IsPaused = false;
                             Queue.RemoveAll(q => q.Uid == m.Item.Uid);
                             Interlocked.Increment(ref _startEpoch);
@@ -634,7 +706,6 @@ public sealed class ListenService
                         _output.Player.BeginLane(m.Sid ?? 0, overlap ? ((m.K ?? 0) > 0 ? fade : OwnFadeIn(fade)) : 0, overlap ? (m.K ?? 0) : 0, m.Bm ?? 0);
                         PauseMainEngine();
                         Changed();
-                        LogStreamHealth("reception", m.Item.Title);
                     }
                     break;
                 case "fx":
@@ -648,7 +719,7 @@ public sealed class ListenService
                     break;
                 case "xf":
                     // Duree de fondu enchaine de l'ami (0 = desactive) : le fondu est actif des qu'UN des deux l'a active.
-                    if (m.A.HasValue) Volatile.Write(ref _peerFadeMs, (int)Math.Clamp(m.A.Value, 0, 12000));
+                    if (m.A.HasValue) { int fv = (int)Math.Clamp(m.A.Value, 0, 12000); lock (_gate) { _xfBy[m.From ?? PeerId] = fv; Volatile.Write(ref _peerFadeMs, _xfBy.Values.DefaultIfEmpty(0).Max()); } }   // le plus long de tous
                     break;
                 case "eff":
                     // Fin utile du son en cours (apres suppression du silence final), pour declencher le fondu au bon moment.
@@ -679,7 +750,7 @@ public sealed class ListenService
                     {
                         // Fin d'un ancien flux deja remplace par le son suivant (fondu enchaine) : on ne touche pas au son en cours.
                         stale = m.Id != null && Current != null && Current.Uid != m.Id;
-                        lastOwner = string.IsNullOrEmpty(Current?.OwnerId) ? PeerId : Current!.OwnerId;   // celui qui envoie "end" est le proprietaire du son (Current peut deja etre vide : sans ca l'alternance retombait sur le Driver)
+                        lastOwner = string.IsNullOrEmpty(Current?.OwnerId) ? (m.From ?? PeerId) : Current!.OwnerId;   // celui qui envoie "end" est le proprietaire du son (Current peut deja etre vide : sans ca l'alternance retombait sur le Driver)
                         if (!stale && Current != null && m.Act != "fail") PushHistoryLocked(Current);
                         if (m.Id != null) Queue.RemoveAll(q => q.Uid == m.Id);
                         if (!stale) { Current = null; IsPaused = false; }
@@ -690,6 +761,20 @@ public sealed class ListenService
                     AfterEnded(lastOwner);
                     break;
                 }
+                case "upreq":
+                    lock (_gate) _lastUpSig = "";   // un nouvel arrivant a besoin de ma suite : je la reannonce
+                    Changed();
+                    break;
+                case "slow":
+                    // L'hote m'a prevenu que ma connexion est trop lente pour suivre : il ne m'envoie plus l'audio en retard (les autres ne sont pas touches).
+                    NotifyUser("Resona", Strings.Current.IsFr ? "Ta connexion ne suit pas : le son saute chez toi, pas chez les autres. Rapproche-toi du Wi-Fi ou coupe ce qui utilise le réseau." : "Your connection can't keep up: audio skips on your side, not for the others. Move closer to the Wi-Fi or stop other network use.");
+                    break;
+                case "roster":
+                    HandleRoster(m.Members);   // session a plusieurs : liste des participants annoncee par l'hote
+                    break;
+                case "full":
+                    HandleRefused(m.Text);     // l'hote refuse mon arrivee (session pleine, version trop ancienne...)
+                    break;
                 case "req":
                     HandleRemoteRequest(m);
                     break;
@@ -804,7 +889,6 @@ public sealed class ListenService
             DurMs = (int)track.Duration.TotalMilliseconds
         };
         lock (_gate) { _localFiles[item.Uid] = track.FilePath; _localTracks[item.Uid] = track; }
-        try { LogService.Write("Listen", (manual ? "Lecture manuelle : " : "Enchainement automatique : ") + track.Title); } catch { }
         if (manual) SetDriverSelf();
         if (_pendingBeatMix)
         {
@@ -828,7 +912,7 @@ public sealed class ListenService
         bool mine;
         lock (_gate) mine = it.OwnerId == Settings.SelfId && _localFiles.TryGetValue(uid, out path);
         if (mine && path != null) StartStreaming(it, path);
-        else _peer?.SendControl(new CtlMsg { T = "req", Act = "playitem", Id = uid });
+        else _peer?.SendControl(new CtlMsg { T = "req", Act = "playitem", Id = uid, To = Tgt(OwnerOfUid(uid)) });
     }
 
     private void PlayQueueItemLocal(string? uid)
@@ -846,7 +930,7 @@ public sealed class ListenService
 
     private void SetDriverSelf()
     {
-        lock (_gate) { Driver = Settings.SelfId; if (!AlternateMix) _peerUpcoming = new(); _lastUpSig = ""; }
+        lock (_gate) { Driver = Settings.SelfId; if (!AlternateMix) _upcomingBy.Clear(); _lastUpSig = ""; }
         _peer?.SendControl(new CtlMsg { T = "drv", Id = Settings.SelfId });
     }
 
@@ -875,7 +959,6 @@ public sealed class ListenService
         lock (_gate) needFallback = Current == null && _sender == null && Queue.Count == 0;
         if (!needFallback) return;
         string driver = ChainerId(lastOwnerId);
-        try { LogService.Write("Listen", "Fin de son : dernier proprietaire = " + (lastOwnerId == Settings.SelfId ? "moi" : string.IsNullOrEmpty(lastOwnerId) ? "?" : "ami") + ", alternance = " + AlternateMix + ", celui qui enchaine = " + (driver == Settings.SelfId ? "moi" : string.IsNullOrEmpty(driver) ? "personne" : "ami")); } catch { }
         if (driver != Settings.SelfId) return;
         var win = App.MainWindowInstance;
         if (win == null) return;
@@ -890,6 +973,7 @@ public sealed class ListenService
     private void StartStreaming(QueueItem item, string path, ListenBeatPlan? plan = null, bool back = false)
     {
         CancelPlans();
+        path = MakeStreamCopy(path);   // le son est diffuse depuis une copie : l'original reste libre (modification des tags / de la pochette pendant la diffusion)
         int pendingFade = Interlocked.Exchange(ref _pendingOverlapFadeMs, 0);   // > 0 : enchainement anticipe avec fondu enchaine
         int fadeMs = plan != null ? (int)plan.MixMs : pendingFade;              // mix cale : la voie entrante dure le temps du mix
         EnsureOutput();
@@ -921,7 +1005,7 @@ public sealed class ListenService
             Queue.RemoveAll(q => q.Uid == item.Uid);
             if (back) RemoveFromHistoryLocked(item.Uid);
             else if (Current != null && Current.Uid != item.Uid) PushHistoryLocked(Current);
-            _sender = sender; Current = item; IsPaused = false;
+            _sender = sender; Current = item; IsPaused = false; _curSid = sid;
             Interlocked.Increment(ref _startEpoch);
             _xfTriggeredUid = ""; _effEndUid = ""; _effEndMs = 0;
             _deferredNext = null;
@@ -933,7 +1017,6 @@ public sealed class ListenService
         _gainStream = (sid, item.Uid, path);
         PublishGain();
         sender.Start(TimeSpan.Zero);
-        LogStreamHealth("diffusion", item.Title);
         // Mode soiree : j'analyse MON fichier pour annoncer sa grille de temps a l'ami (utile si le mix suivant est cale sur les temps).
         if (_fxParty) _ = Task.Run(() => AnnounceGrid(item, path));
         Changed();
@@ -942,6 +1025,55 @@ public sealed class ListenService
     // ---- Normalisation ---------------------------------------------------------------------------------------------
     // Seul celui qui diffuse a le fichier : c'est lui qui calcule le gain, des qu'un des deux a la normalisation activee.
     // Chacun l'applique ensuite (ou non) selon son propre reglage.
+
+    // ---- Copie de diffusion ----------------------------------------------------------------------------------------------
+    // Le son diffuse est lu depuis une COPIE du fichier. Modifier les tags / la pochette de l'original pendant qu'il passe dans la session reecrivait le fichier sous les pieds du
+    // decodeur : ecriture refusee ("fichier utilise par un autre processus") ou octets decales en cours de lecture (son coupe chez tout le monde, plantage possible).
+
+    private static string StreamCopyDir => Path.Combine(AppPaths.AppDataDir, "together-stream");
+    private readonly List<string> _streamCopies = new();
+    private const long MaxStreamCopyBytes = 400L * 1024 * 1024;
+
+    private string MakeStreamCopy(string path)
+    {
+        try
+        {
+            var fi = new FileInfo(path);
+            if (!fi.Exists || fi.Length > MaxStreamCopyBytes) return path;
+            Directory.CreateDirectory(StreamCopyDir);
+            string dest = Path.Combine(StreamCopyDir, Guid.NewGuid().ToString("N") + fi.Extension);
+            using (var src = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var dst = new FileStream(dest, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                src.CopyTo(dst, 1 << 20);
+            List<string> stale;
+            lock (_gate)
+            {
+                _streamCopies.Add(dest);
+                int extra = _streamCopies.Count - 3;   // le flux en cours, la queue d'un fondu et le precedent
+                stale = extra > 0 ? _streamCopies.GetRange(0, extra) : new List<string>();
+                if (extra > 0) _streamCopies.RemoveRange(0, extra);
+            }
+            foreach (string old in stale) { try { File.Delete(old); } catch { } }   // encore lue : elle sera supprimee avec le dossier
+            return dest;
+        }
+        catch (Exception ex)
+        {
+            try { LogService.Write("Listen", ex, "Copie de diffusion : lecture directe du fichier"); } catch { }
+            return path;
+        }
+    }
+
+    /// <summary>Fin de session : les copies de diffusion sont supprimees (apres un court delai, le temps que les lecteurs ferment leurs fichiers).</summary>
+    private void ScheduleStreamCopiesCleanup()
+    {
+        lock (_gate) _streamCopies.Clear();
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(3000);
+            if (_sessionActive) return;
+            try { if (Directory.Exists(StreamCopyDir)) Directory.Delete(StreamCopyDir, true); } catch { }
+        });
+    }
 
     private int _sentNormalization = -1;
     private volatile bool _peerWantsNormalization;
@@ -1038,6 +1170,7 @@ public sealed class ListenService
             try
             {
                 byte[]? jpg = await ListenCover.EncodeThumbnailAsync(coverPath);
+                if (jpg != null) lock (_gate) _coverBytes[item.Uid] = jpg;   // gardee pour un invite qui arrivera plus tard (voir HostSendCovers)
                 if (jpg == null) return;
                 string b64 = Convert.ToBase64String(jpg);
                 int total = (b64.Length + ListenCover.ChunkChars - 1) / ListenCover.ChunkChars;
@@ -1059,7 +1192,7 @@ public sealed class ListenService
     /// minuscule au debut de la connexion). Des centaines de Ko de pochettes en attente retardaient donc les paquets audio de plusieurs secondes (trames jetees,
     /// debut du 1er son coupe) et faisaient depasser le seuil de tampon de l'emetteur audio (qui s'arretait de lire). Les pochettes ne partent donc que quand la file est vide.
     /// </summary>
-    private static async Task WaitSendIdleAsync(ListenPeer peer, int maxWaitMs = 20000)
+    private static async Task WaitSendIdleAsync(ISessionPeer peer, int maxWaitMs = 20000)
     {
         double until = ListenClock.NowMs + maxWaitMs;
         while (peer.BufferedAmount > 4096UL && ListenClock.NowMs < until) await Task.Delay(15);
@@ -1520,7 +1653,7 @@ public sealed class ListenService
         }
         else if (Current != null)
         {
-            _peer?.SendControl(new CtlMsg { T = "req", Act = pause ? "pause" : "resume" });
+            _peer?.SendControl(new CtlMsg { T = "req", Act = pause ? "pause" : "resume", To = Tgt(Current?.OwnerId) });
         }
     }
 
@@ -1528,7 +1661,7 @@ public sealed class ListenService
     {
         var s = _sender;
         if (s != null) { CancelPlans(); lock (_gate) StopTailLocked(); s.Seek(position); }
-        else if (Current != null) _peer?.SendControl(new CtlMsg { T = "req", Act = "seek", A = position.TotalMilliseconds });
+        else if (Current != null) _peer?.SendControl(new CtlMsg { T = "req", Act = "seek", A = position.TotalMilliseconds, To = Tgt(Current?.OwnerId) });
     }
 
     /// <summary>Passe au son suivant. manual = true : c'est moi qui "prends la main" (j'enchainerai avec mes sons si la file est vide).</summary>
@@ -1546,7 +1679,7 @@ public sealed class ListenService
             lock (_gate) StopTailLocked();
             OnSenderEnded(cur, null);
         }
-        else _peer?.SendControl(new CtlMsg { T = "req", Act = "next" });
+        else _peer?.SendControl(new CtlMsg { T = "req", Act = "next", To = Tgt(cur.OwnerId) });
     }
 
     // ---- Historique / "precedent" ---------------------------------------------------------------------------------------
@@ -1579,7 +1712,7 @@ public sealed class ListenService
         if (prev == null) return false;
         SetDriverSelf();   // je "prends la main" : j'enchainerai avec mes sons si la file est vide
         if (prev.OwnerId == Settings.SelfId) PlayHistoryLocal(prev.Uid);
-        else _peer?.SendControl(new CtlMsg { T = "req", Act = "playprev", Id = prev.Uid });
+        else _peer?.SendControl(new CtlMsg { T = "req", Act = "playprev", Id = prev.Uid, To = Tgt(prev.OwnerId) });
         return true;
     }
 
@@ -1626,6 +1759,7 @@ public sealed class ListenService
         public string Uid = "";
         public string Title = "";
         public bool Started;
+        public string OwnerId = "";      // proprietaire du son (a qui je dis "filego" : en session a plusieurs, ce n'est pas forcement l'hote)
         public FileStream? Audio;
         public string AudioTemp = "";
         public FileStream? Cover;
@@ -1696,13 +1830,15 @@ public sealed class ListenService
         var peer = _peer;
         if (peer == null || !_sessionActive) return fr ? "Tu n'es pas en session." : "You are not in a session.";
         if (!peer.IsFileReady) return fr ? "Ton ami doit d'abord mettre Resona à jour pour pouvoir envoyer des fichiers." : "Your friend needs to update Resona first to be able to send files.";
+        string? fileOwner = OwnerOfUid(uid);
         FileRecv r;
         lock (_recvGate)
         {
             if (_recv != null) return fr ? "Un téléchargement est déjà en cours." : "A download is already in progress.";
-            _recv = r = new FileRecv { Uid = uid, Title = title };
+            _recv = r = new FileRecv { Uid = uid, Title = title, OwnerId = fileOwner ?? "" };
         }
-        peer.SendControl(new CtlMsg { T = "getfile", Id = uid });
+        if (IsHost && !string.IsNullOrEmpty(fileOwner) && fileOwner != Settings.SelfId) HostNoteFileRequest(uid, Settings.SelfId, fileOwner);   // la reponse du proprietaire ne me concerne que moi
+        peer.SendControl(new CtlMsg { T = "getfile", Id = uid, To = Tgt(fileOwner) });
         Toast(fr ? "Téléchargement" : "Download", fr ? "Demande envoyée : « " + title + " »…" : "Request sent: \"" + title + "\"…");
         _ = Task.Run(async () =>
         {
@@ -1740,7 +1876,7 @@ public sealed class ListenService
             }
             r.Total = r.AudioLeft + r.CoverLeft;
             r.Started = true;
-            _peer?.SendControl(new CtlMsg { T = "filego", Id = r.Uid });   // les octets ne partent qu'une fois que je suis pret
+            _peer?.SendControl(new CtlMsg { T = "filego", Id = r.Uid, To = Tgt(r.OwnerId) });   // les octets ne partent qu'une fois que je suis pret
             try { FileDownloadProgress?.Invoke(r.Title, 0, r.Total); } catch { }   // la bulle de progression apparait des que l'ami a autorise
         }
         catch (Exception ex)
@@ -1909,7 +2045,9 @@ public sealed class ListenService
             token = ++_promptToken;
         }
         string label = string.IsNullOrWhiteSpace(tr?.Title) ? Path.GetFileName(path) : tr!.Title!;
-        string who = string.IsNullOrWhiteSpace(PeerName) ? "?" : PeerName;
+        string? requesterId;
+        lock (_promptGate) _fileRequester.TryGetValue(uid, out requesterId);
+        string who = NameOf(requesterId);
         FlashTaskbar();   // la bulle attend une reponse : on previent aussi par la barre des taches
         try { FileRequestPending?.Invoke(uid, who, label); } catch { }
         _ = Task.Run(async () =>
@@ -1981,6 +2119,7 @@ public sealed class ListenService
             peer.SendControl(new CtlMsg { T = "filefail", Id = uid, Text = fr ? "Ton ami envoie déjà un fichier : réessaie dans un instant." : "Your friend is already sending a file: try again in a moment." });
             return;
         }
+        if (peer is GroupHub fileHub) { string? rid; lock (_promptGate) _fileRequester.TryGetValue(uid, out rid); fileHub.FileTargetId = rid; }   // les octets ne vont qu'a celui qui les a demandes
         string filePath = path;
         _ = Task.Run(async () =>
         {
@@ -1994,7 +2133,7 @@ public sealed class ListenService
         });
     }
 
-    private async Task SendFileAsync(ListenPeer peer, string uid, string path, Track? tr)
+    private async Task SendFileAsync(ISessionPeer peer, string uid, string path, Track? tr)
     {
         var meta = new FileMeta
         {
@@ -2027,34 +2166,35 @@ public sealed class ListenService
         if (coverLen > 0 && coverPath != null) await PumpFileAsync(peer, coverPath);
     }
 
-    private async Task PumpFileAsync(ListenPeer peer, string path)
+    private async Task PumpFileAsync(ISessionPeer peer, string path)
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         var buf = new byte[16 * 1024];
         int n;
-        long sent = 0;
-        var sw = System.Diagnostics.Stopwatch.StartNew();
+        // Debit adaptatif (voir FilePacer) : le fichier ne sature jamais la liaison montante, l'audio et les pings gardent leur place.
+        var pacer = new FilePacer(() => FileTargetRttMs(peer));
+        bool Alive() => ReferenceEquals(_peer, peer) && _sessionActive;
         while ((n = await fs.ReadAsync(buf, 0, buf.Length)) > 0)
         {
-            // Le fichier circule en tache de fond sans gener la lecture : debit plafonne (~600 Ko/s) et tampon reduit, pour que l'audio
-            // (meme liaison) garde toujours de la place. Sinon le fichier sature le lien et le son se met en pause.
-            long due = sw.ElapsedMilliseconds;
-            long allowed = (sent * 1000L) / FileRateBytesPerSec;
-            if (allowed > due) await Task.Delay((int)Math.Min(allowed - due, 200));
-            while (peer.FileBufferedAmount > 48_000UL)
-            {
-                if (!ReferenceEquals(_peer, peer) || !_sessionActive) return;
-                await Task.Delay(10);
-            }
-            if (!ReferenceEquals(_peer, peer) || !_sessionActive) return;
+            if (!await pacer.PaceAsync(n, () => peer.FileBufferedAmount, Alive)) return;
             var chunk = new byte[n];
             Buffer.BlockCopy(buf, 0, chunk, 0, n);
             peer.SendFile(chunk);
-            sent += n;
         }
     }
 
-    private const long FileRateBytesPerSec = 600_000;
+    /// <summary>Latence vers celui qui recoit le fichier : son lien chez l'hote, sinon ma liaison vers l'hote.</summary>
+    private double FileTargetRttMs(ISessionPeer peer)
+    {
+        if (peer is GroupHub hub)
+        {
+            string? target = hub.FileTargetId;
+            var link = string.IsNullOrEmpty(target) ? null : hub.Find(target);
+            return link?.Clock.RttMs ?? double.NaN;
+        }
+        return _clock.RttMs;
+    }
+
 
     // ---- Ami parti sans prevenir ---------------------------------------------------------------------------------------------
 
@@ -2076,6 +2216,7 @@ public sealed class ListenService
     private void WatchPeerAlive()
     {
         if (!_sessionActive || _peer == null) return;
+        if (_hub != null) { HostWatchAlive(); return; }
         if (Environment.TickCount64 - Volatile.Read(ref _lastRxTick) < PeerTimeoutMs) return;
         try { LogService.Write("Listen", "Plus de nouvelles de l'ami depuis " + PeerTimeoutMs / 1000 + " s : session terminee."); } catch { }
         EndByPeer(PeerName, true);
@@ -2104,22 +2245,6 @@ public sealed class ListenService
 
     public void SendNudge(string? text = null) => _peer?.SendControl(new CtlMsg { T = "nudge", Text = text });
     public void SendReaction(string emoji, string? trackTitle = null) => _peer?.SendControl(new CtlMsg { T = "react", Text = emoji, Name = trackTitle });
-
-    /// <summary>Diagnostic : 8 s apres le debut d'un flux, ecrit dans le journal les trames jetees / trous / RTT, pour reperer un grésillement au demarrage.</summary>
-    private void LogStreamHealth(string role, string title)
-    {
-        var before = PlayerStats();
-        _ = Task.Run(async () =>
-        {
-            await Task.Delay(8000);
-            var now = PlayerStats();
-            try
-            {
-                LogService.Write("Listen", $"Flux ({role}) « {title} » : trames jetees +{now.dropped - before.dropped}, trous +{now.underflows - before.underflows}, tampon {now.bufferedMs:F0} ms, RTT {_clock.RttMs:F0} ms, decalage horloge {_clock.OffsetMs:F0} ms, echantillons {_clock.Samples}");
-            }
-            catch { }
-        });
-    }
 
     public (double bufferedMs, int dropped, int underflows) PlayerStats()
     {

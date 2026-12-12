@@ -670,6 +670,7 @@ namespace Resona;
 				AnimationHelper.ApplyBouncyScale((UIElement)NextButton, 1.05f);
 			};
 			AttachRepeatLongPress();   // appui long : menu des modes de lecture (MainWindow.RepeatMenu.cs)
+			AttachCenterCoverMenu();   // clic droit sur la grosse cover (MainWindow.TrackMenu.cs)
 			AttachProgressRowAdapt();   // la barre de lecture s'etire / se retracte en douceur apres un changement de son (MainWindow.TrackTransition.cs)
 			((UIElement)RepeatButton).PointerEntered += (PointerEventHandler)delegate
 			{

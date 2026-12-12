@@ -316,8 +316,8 @@ public sealed partial class SettingsPage : Page
 		LanguageDropDown.Content = langToSelect == "fr" ? Models.Strings.Current.SettingsPage_Content_Franaisfr : Models.Strings.Current.SettingsPage_Content_Englishen;
 
 		NormalizationSwitch.IsOn = current.NormalizationEnabled;
+		InitNormalizationTarget(current);
 		WeightedShuffleSwitch.IsOn = current.WeightedShuffleEnabled;
-		AutoTagQualitySwitch.IsOn = current.AutoTagHighQuality;
 		ShowAllCoversSwitch.IsOn = current.ShowAllCovers;
 		LyricsSwitch.IsOn = current.LyricsEnabled;
 		TranslateLyricsSwitch.IsOn = current.TranslateLyricsEnabled;
@@ -1048,15 +1048,6 @@ public sealed partial class SettingsPage : Page
 		finally
 		{
 			ShowAllCoversSwitch.IsEnabled = true;
-		}
-	}
-
-	private async void AutoTagQualitySwitch_Toggled(object sender, RoutedEventArgs e)
-	{
-		if (!_isLoading)
-		{
-			App.Settings.Current.AutoTagHighQuality = AutoTagQualitySwitch.IsOn;
-			await App.Settings.SaveAsync();
 		}
 	}
 

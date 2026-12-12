@@ -1,6 +1,6 @@
 ; Script Inno Setup de Resona.
 ; Compile automatiquement par le workflow GitHub (.github/workflows/build.yml), qui passe ces variables :
-;   /DAppVersion=4.1.0   /DSourceDir=<dossier de publication>   /DOutputName=<nom du .exe genere>
+;   /DAppVersion=5.1.0   /DSourceDir=<dossier de publication>   /DOutputName=<nom du .exe genere>
 
 #ifndef SourceDir
   #define SourceDir AddBackslash(SourcePath) + "..\src\bin\x64\Release\net11.0-windows10.0.19041.0\win-x64\publish"

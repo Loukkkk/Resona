@@ -304,6 +304,21 @@ public sealed class FolderWatcherService : IDisposable
             }
         }
 
+        // Un fichier signalé comme supprimé / renommé mais qui existe de nouveau n'a pas disparu : il a été remplacé (ex. écriture des tags par Autotag,
+        // qui remplace le fichier par sa copie temporaire). On le relit au lieu de le retirer de la bibliothèque.
+        foreach (string p in deletedFilePaths.ToList())
+        {
+            try
+            {
+                if (LibraryScannerService.IsSupportedAudio(p) && File.Exists(p))
+                {
+                    deletedFilePaths.Remove(p);
+                    filesToProcess.Add(p);
+                }
+            }
+            catch { }
+        }
+
         // Pour les fichiers ajoutés / modifiés, on extrait les métadonnées dès qu'ils sont prêts
         var newOrUpdatedTracks = new List<Track>();
         foreach (string filePath in filesToProcess)

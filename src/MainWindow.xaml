@@ -188,7 +188,7 @@
                         <FontIcon Glyph="&#xE896;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem x:Name="NavListen" Content="À deux" Tag="listen">
+                <NavigationViewItem x:Name="NavListen" Content="Ensemble" Tag="listen">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE7F6;" />
                     </NavigationViewItem.Icon>

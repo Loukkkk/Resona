@@ -27,20 +27,23 @@ public sealed class IncomingView
 }
 
 /// <summary>
-/// Amis, presence et invitations en un clic : relie le serveur de presence (PresenceClient) a ListenService.
-/// Une demande d'ami n'est effective que si CHACUN ajoute l'autre ; la signalisation WebRTC (offre / reponse) ne circule
-/// qu'entre amis mutuels et ne contient aucune donnee audio.
+/// Amis, presence et invitations en un clic : relie PresenceClient (relais MQTT publics, messages signes et chiffres de bout en bout)
+/// a ListenService. Aucun serveur a configurer. Une seule methode de connexion : tu donnes ton code d'ami une fois, ton ami le colle,
+/// tu acceptes sa demande, puis vous vous voyez en ligne et vous vous invitez en un clic. La signalisation WebRTC (offre / reponse)
+/// ne circule qu'entre amis et ne contient aucune donnee audio.
 /// </summary>
 public sealed class FriendsService
 {
     public static FriendsService Instance { get; } = new();
 
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromMinutes(5);
+    private const int MaxPendingRequests = 30;
 
     private readonly object _gate = new();
     private readonly ListenService _listen = ListenService.Instance;
     private readonly Dictionary<string, (bool online, string status)> _presence = new();
     private readonly Dictionary<string, string> _incomingRequests = new();
+    private readonly Dictionary<string, string> _incomingKeys = new();      // cle publique (base64) de qui m'a envoye une demande
     private readonly Dictionary<string, (string name, string code)> _incomingInvites = new();
     private PresenceClient? _client;
     private System.Threading.Timer? _retryTimer;
@@ -62,6 +65,8 @@ public sealed class FriendsService
     private FriendsService()
     {
         _listen.StateChanged += OnListenStateChanged;
+        // Fermeture normale de l'application : on dit "au revoir" aux amis tout de suite (sinon ils me voient en ligne ~75 s de plus).
+        try { AppDomain.CurrentDomain.ProcessExit += (s, e) => { try { _client?.SayBye(); } catch { } }; } catch { }
     }
 
     private static string T(string fr, string en) => Strings.Current.IsFr ? fr : en;
@@ -74,47 +79,25 @@ public sealed class FriendsService
     /// <summary>A appeler au lancement de l'application : se connecte si la fonction est activee.</summary>
     public void StartIfEnabled()
     {
-        if (S.PresenceEnabled && !string.IsNullOrWhiteSpace(S.PresenceUrl)) Start();
-    }
-
-    /// <summary>Accepte "wss://.../ws", "https://....workers.dev", un nom d'hote seul, ou le code d'ami RSF2 de quelqu'un qui a deja un serveur.</summary>
-    public static string? NormalizeUrl(string? input)
-    {
-        string s = (input ?? "").Trim();
-        if (s.Length == 0) return null;
-        string? friendHost = ListenIdentity.ParseFriendCodeHost(s);
-        if (friendHost != null) s = friendHost;
-        if (s.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) s = "wss://" + s.Substring(8);
-        else if (s.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) s = "ws://" + s.Substring(7);
-        else if (!s.StartsWith("wss://", StringComparison.OrdinalIgnoreCase) && !s.StartsWith("ws://", StringComparison.OrdinalIgnoreCase)) s = "wss://" + s;
-        if (!Uri.TryCreate(s, UriKind.Absolute, out var uri)) return null;
-        if (string.IsNullOrEmpty(uri.AbsolutePath.Trim('/'))) s = s.TrimEnd('/') + "/ws";
-        return s;
+        if (S.PresenceEnabled) Start();
     }
 
     public bool Start()
     {
-        string? url = NormalizeUrl(S.PresenceUrl);
-        if (url == null) { SetStatus(T("Adresse du serveur invalide.", "Invalid server address.")); return false; }
         Stop(false);
 
         var c = new PresenceClient();
         c.ReadyChanged += OnReady;
+        c.RelaysChanged += OnRelays;
         c.Presence += OnPresence;
         c.FriendMessage += OnFriendMessage;
         c.Signal += OnSignal;
-        c.Info += msg => SetStatus(T("Serveur de présence : ", "Presence server: ") + msg);
-        c.Replaced += () =>
-        {
-            Stop(false);
-            SetStatus(T("Connecté depuis une autre instance de Resona : cette session est déconnectée.", "Connected from another Resona instance: this session was disconnected."));
-        };
+        c.KeyLearned += OnKeyLearned;
         _client = c;
-        S.PresenceUrl = url;
         S.PresenceEnabled = true;
         _listen.SaveSettings();
-        SetStatus(T("Connexion au serveur de présence…", "Connecting to the presence server…"));
-        c.Start(url, S.Name);
+        SetStatus(T("Connexion…", "Connecting…"));
+        c.Start(S.Name);
         return true;
     }
 
@@ -126,6 +109,7 @@ public sealed class FriendsService
             c = _client; _client = null;
             _presence.Clear();
             _incomingRequests.Clear();
+            _incomingKeys.Clear();
             _incomingInvites.Clear();
             _pendingOutId = null;
         }
@@ -142,6 +126,14 @@ public sealed class FriendsService
         else RaiseChanged();
     }
 
+    private void OnRelays(int connected, int total)
+    {
+        if (_client == null) return;
+        SetStatus(connected > 0
+            ? T("Connecté (" + connected + "/" + total + " relais).", "Connected (" + connected + "/" + total + " relays).")
+            : T("Aucun relais joignable : nouvelle tentative…", "No relay reachable: retrying…"));
+    }
+
     private void OnReady(bool ready)
     {
         if (ready)
@@ -152,34 +144,42 @@ public sealed class FriendsService
 #endif
             SendFriendsList();
             try { _retryTimer?.Dispose(); } catch { }
+#if DEBUG
+            // Debug : on cherche aussi les instances lancees apres celle-ci, toutes les 5 s (sinon 3 instances de test ne se voient pas).
+            _retryTimer = new System.Threading.Timer(_ => RetryPendingRequests(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
+#else
             _retryTimer = new System.Threading.Timer(_ => RetryPendingRequests(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(30));
-            SetStatus(T("Connecté au serveur de présence.", "Connected to the presence server."));
+#endif
         }
         else
         {
             try { _retryTimer?.Dispose(); } catch { }
             _retryTimer = null;
             lock (_gate) { _presence.Clear(); }
-            if (_client != null) SetStatus(T("Serveur de présence injoignable : nouvelle tentative…", "Presence server unreachable: retrying…"));
+            RaiseChanged();
         }
     }
 
     private void SendFriendsList()
     {
         var c = _client;
-        if (c == null || !c.IsReady) return;
-        string[] ids;
-        lock (_gate) ids = S.Friends.Select(f => f.Id).ToArray();
-        c.SendFriends(ids, _listen.IsConnected, S.Name);
+        if (c == null) return;
+        (string Id, string Key)[] friends;
+        lock (_gate) friends = S.Friends.Select(f => (f.Id, f.Key ?? "")).ToArray();
+        c.SendFriends(friends, _listen.IsConnected, S.Name);
     }
 
     /// <summary>A appeler quand le pseudo change.</summary>
     public void RefreshProfile() => SendFriendsList();
 
+    /// <summary>Une demande d'ami n'arrive que si l'autre est connecte : tant qu'un ami n'a pas confirme et reste hors ligne, la demande est renvoyee.</summary>
     private void RetryPendingRequests()
     {
         var c = _client;
         if (c == null || !c.IsReady) return;
+#if DEBUG
+        DebugAddSiblingFriends();   // une instance de test lancee apres celle-ci devient amie sans attendre
+#endif
         string[] ids;
         lock (_gate)
             ids = S.Friends.Where(f => !f.Confirmed && !(_presence.TryGetValue(f.Id, out var p) && p.online)).Select(f => f.Id).ToArray();
@@ -189,9 +189,9 @@ public sealed class FriendsService
     private void OnListenStateChanged()
     {
         bool connected = _listen.IsConnected;
-        if (connected)
+        if (connected && !_lastListening)
         {
-            // Session etablie : plus d'invitation en cours.
+            // Session etablie : plus d'invitation en cours (un hote qui invite quelqu'un d'autre pendant la session ne perd pas la sienne).
             lock (_gate) { _pendingOutId = null; _incomingInvites.Clear(); }
             CancelHandshake();
         }
@@ -199,6 +199,17 @@ public sealed class FriendsService
         {
             _lastListening = connected;
             SendFriendsList();
+        }
+    }
+
+    private void OnKeyLearned(string id, string keyB64)
+    {
+        lock (_gate)
+        {
+            var f = S.Friends.FirstOrDefault(x => x.Id == id);
+            if (f == null || !string.IsNullOrEmpty(f.Key)) return;
+            f.Key = keyB64;
+            _listen.SaveSettings();
         }
     }
 
@@ -224,7 +235,7 @@ public sealed class FriendsService
             }
         }
         catch (Exception ex) { try { LogService.Write("Listen", ex, "Debug : amis des instances voisines"); } catch { } }
-        if (added) RaiseChanged();
+        if (added) { SendFriendsList(); RaiseChanged(); }
     }
 #endif
 
@@ -251,33 +262,8 @@ public sealed class FriendsService
         }
     }
 
-    /// <summary>Mon code d'ami. Quand un serveur est configure, il est inclus (RSF2-id@hote) : mes amis n'ont qu'a le coller, l'adresse s'en deduit.</summary>
-    public string MyFriendCode
-    {
-        get
-        {
-            string? host = HostOf(S.PresenceUrl);
-            return host == null ? ListenIdentity.Instance.FriendCode : ListenIdentity.Instance.FriendCodeWithServer(host);
-        }
-    }
-
-    /// <summary>Nom d'hote d'une adresse de serveur, seulement si elle est du type standard "wss://hote/ws" (sinon le code d'ami n'inclut pas le serveur).</summary>
-    private static string? HostOf(string? url)
-    {
-        string? n = NormalizeUrl(url);
-        if (n == null || !Uri.TryCreate(n, UriKind.Absolute, out var u)) return null;
-        if (u.Scheme != "wss" || !u.IsDefaultPort || u.AbsolutePath != "/ws" || !string.IsNullOrEmpty(u.Query)) return null;
-        return Uri.CheckHostName(u.Host) == UriHostNameType.Dns ? u.Host.ToLowerInvariant() : null;
-    }
-
-    /// <summary>Si le code d'ami colle indique un AUTRE serveur que le mien, renvoie ce serveur (les deux amis ne se verraient pas en ligne). Sinon null.</summary>
-    public string? ForeignServer(string? code)
-    {
-        string? theirs = ListenIdentity.ParseFriendCodeHost(code);
-        if (theirs == null) return null;
-        string? mine = HostOf(S.PresenceUrl);
-        return string.Equals(theirs, mine, StringComparison.OrdinalIgnoreCase) ? null : theirs;
-    }
+    /// <summary>Mon code d'ami (contient ma cle publique) : mes amis n'ont qu'a le coller.</summary>
+    public string MyFriendCode => ListenIdentity.Instance.FriendCode;
 
     /// <summary>Ajoute un ami par son code et lui envoie une demande. Renvoie un message d'erreur, ou null si tout va bien.</summary>
     public string? AddFriend(string? code)
@@ -285,12 +271,23 @@ public sealed class FriendsService
         string? id = ListenIdentity.ParseFriendCode(code);
         if (id == null) return T("Code d'ami invalide.", "Invalid friend code.");
         if (id == ListenIdentity.Instance.Id) return T("C'est ton propre code.", "That's your own code.");
+        byte[]? codeKey = ListenIdentity.ParseFriendCodeKey(code);
+        string key = codeKey == null ? "" : Convert.ToBase64String(codeKey);
         lock (_gate)
         {
-            if (S.Friends.Any(f => f.Id == id)) return T("Cet ami est déjà dans ta liste.", "This friend is already in your list.");
-            bool theyAskedFirst = _incomingRequests.Remove(id, out var theirName);
-            S.Friends.Add(new FriendEntry { Id = id, Name = theirName ?? "?", Confirmed = theyAskedFirst });
-            _listen.SaveSettings();
+            var existing = S.Friends.FirstOrDefault(f => f.Id == id);
+            if (existing != null)
+            {
+                if (string.IsNullOrEmpty(existing.Key) && key.Length > 0) { existing.Key = key; _listen.SaveSettings(); }
+                else return T("Cet ami est déjà dans ta liste.", "This friend is already in your list.");
+            }
+            else
+            {
+                bool theyAskedFirst = _incomingRequests.Remove(id, out var theirName);
+                if (_incomingKeys.Remove(id, out var theirKey) && key.Length == 0) key = theirKey;
+                S.Friends.Add(new FriendEntry { Id = id, Name = theirName ?? "?", Confirmed = theyAskedFirst, Key = key });
+                _listen.SaveSettings();
+            }
         }
         SendFriendsList();
         _client?.SendFriendMessage("req", id);
@@ -304,9 +301,14 @@ public sealed class FriendsService
         lock (_gate)
         {
             if (!_incomingRequests.Remove(id, out name)) return;
+            _incomingKeys.Remove(id, out var key);
             var existing = S.Friends.FirstOrDefault(f => f.Id == id);
-            if (existing == null) S.Friends.Add(new FriendEntry { Id = id, Name = name, Confirmed = true });
-            else existing.Confirmed = true;
+            if (existing == null) S.Friends.Add(new FriendEntry { Id = id, Name = name, Confirmed = true, Key = key ?? "" });
+            else
+            {
+                existing.Confirmed = true;
+                if (string.IsNullOrEmpty(existing.Key) && !string.IsNullOrEmpty(key)) existing.Key = key;
+            }
             _listen.SaveSettings();
         }
         SendFriendsList();
@@ -316,7 +318,7 @@ public sealed class FriendsService
 
     public void DeclineRequest(string id)
     {
-        lock (_gate) _incomingRequests.Remove(id);
+        lock (_gate) { _incomingRequests.Remove(id); _incomingKeys.Remove(id); }
         RaiseChanged();
     }
 
@@ -354,11 +356,12 @@ public sealed class FriendsService
         RaiseChanged();
     }
 
-    private void OnFriendMessage(string kind, string from, string name)
+    private void OnFriendMessage(string kind, string from, string name, string keyB64)
     {
         if (!ValidId(from)) return;
         if (string.IsNullOrWhiteSpace(name)) name = "?";
         bool askedUser = false;
+        bool answer = false;
         lock (_gate)
         {
             var f = S.Friends.FirstOrDefault(x => x.Id == from);
@@ -367,24 +370,34 @@ public sealed class FriendsService
                 // Je l'avais deja ajoute : sa demande / son acceptation scelle l'amitie.
                 f.Confirmed = true;
                 if (name != "?") f.Name = name;
+                if (string.IsNullOrEmpty(f.Key) && !string.IsNullOrEmpty(keyB64)) f.Key = keyB64;
                 _listen.SaveSettings();
-                if (kind == "req") _client?.SendFriendMessage("ok", from);
+                answer = kind == "req";
             }
 #if DEBUG
             else if (kind == "req" && DebugInstances.IsSibling(from))
             {
                 // Autre instance de test sur ce PC : acceptee tout de suite (pas de clic a faire).
-                S.Friends.Add(new FriendEntry { Id = from, Name = name, Confirmed = true });
+                S.Friends.Add(new FriendEntry { Id = from, Name = name, Confirmed = true, Key = keyB64 });
                 _listen.SaveSettings();
-                _client?.SendFriendMessage("ok", from);
-                SendFriendsList();
+                answer = true;
             }
 #endif
-            else if (kind == "req" && !_incomingRequests.ContainsKey(from))
+            else if (kind == "req")
             {
-                _incomingRequests[from] = name;
-                askedUser = true;
+                if (!_incomingRequests.ContainsKey(from))
+                {
+                    if (_incomingRequests.Count >= MaxPendingRequests) return;   // pas plus de demandes en attente (anti-spam)
+                    _incomingRequests[from] = name;
+                    askedUser = true;
+                }
+                _incomingKeys[from] = keyB64;
             }
+        }
+        if (answer)
+        {
+            SendFriendsList();
+            _client?.SendFriendMessage("ok", from);
         }
         RaiseChanged();
         if (askedUser && !S.DoNotDisturb)
@@ -402,12 +415,16 @@ public sealed class FriendsService
         return f != null && f.Name != "?" ? f.Name : (string.IsNullOrWhiteSpace(fallback) ? "?" : fallback);
     }
 
-    /// <summary>Invite un ami en ligne : cree l'offre WebRTC et la lui envoie par le serveur. Renvoie un message d'erreur, ou null.</summary>
+    private static string NotConnected() => T("Pas de connexion aux relais : réessaie dans un instant.", "Not connected to the relays: try again in a moment.");
+
+    /// <summary>Invite un ami en ligne : cree l'offre WebRTC et la lui envoie (chiffree). Renvoie un message d'erreur, ou null.</summary>
     public async Task<string?> InviteAsync(string id)
     {
         var c = _client;
-        if (c == null || !c.IsReady) return T("Le serveur de présence n'est pas connecté.", "The presence server is not connected.");
-        if (_listen.IsConnected) return T("Tu es déjà en session : quitte-la d'abord.", "You are already in a session: leave it first.");
+        if (c == null || !c.IsReady) return NotConnected();
+        if (_listen.IsConnected && _listen.IsHost && _listen.Members.Any(x => x.Id == id)) return T("Cet ami est déjà dans la session.", "This friend is already in the session.");
+        if (_listen.IsConnected && _listen.IsHost && _listen.Members.Count >= ListenService.MaxMembers) return T("La session est pleine.", "The session is full.");
+        if (_listen.IsConnected && !_listen.IsHost) return T("Tu es déjà en session : quitte-la d'abord.", "You are already in a session: leave it first.");
         lock (_gate)
         {
             if (_pendingOutId != null) return T("Une invitation est déjà en cours.", "An invitation is already pending.");
@@ -416,7 +433,7 @@ public sealed class FriendsService
         }
         try
         {
-            string code = await _listen.CreateInviteAsync();
+            string code = await _listen.CreateInviteAsync(id);
             c.SendSignal(id, "offer", code);
             StartHandshakeTimeout(id, true);
             SetStatus(T("Invitation envoyée, en attente de la réponse…", "Invitation sent, waiting for a reply…"));
@@ -425,6 +442,7 @@ public sealed class FriendsService
         catch (Exception ex)
         {
             lock (_gate) _pendingOutId = null;
+            try { _listen.CancelPending(); } catch { }
             try { LogService.Write("Listen", ex, "Invitation ami"); } catch { }
             return ex.Message;
         }
@@ -441,7 +459,7 @@ public sealed class FriendsService
             code = inv.code;
         }
         RaiseChanged();
-        if (c == null || !c.IsReady) return T("Le serveur de présence n'est pas connecté.", "The presence server is not connected.");
+        if (c == null || !c.IsReady) return NotConnected();
         try
         {
             string reply = await _listen.AcceptInviteAsync(code);
@@ -474,10 +492,13 @@ public sealed class FriendsService
         _ = Task.Run(async () =>
         {
             try { await Task.Delay(HandshakeTimeout, cts.Token); } catch { return; }
-            if (cts.IsCancellationRequested || _listen.IsConnected) return;
+            if (cts.IsCancellationRequested) return;
+            bool stillPending;
+            lock (_gate) stillPending = _pendingOutId == peerId;
+            if (_listen.IsConnected && !(outgoing && stillPending)) return;   // session deja etablie (sauf invitation d'un hote restee sans reponse)
             lock (_gate) { if (_pendingOutId == peerId) _pendingOutId = null; }
             _handshakePeer = null;
-            try { _listen.Disconnect(false); } catch { }
+            try { _listen.CancelPending(); } catch { }
             SetStatus(outgoing
                 ? T("Pas de réponse de ton ami : invitation annulée.", "No reply from your friend: invitation cancelled.")
                 : T("La connexion n'a pas abouti.", "The connection did not succeed."));
@@ -520,14 +541,14 @@ public sealed class FriendsService
                 if (!mine || string.IsNullOrEmpty(data)) return;
                 try
                 {
-                    _listen.CompleteInvite(data);
+                    _listen.CompleteInvite(data, from);
                     SetStatus(T("Connexion à ", "Connecting to ") + who + "…");
                 }
                 catch (Exception ex)
                 {
                     try { LogService.Write("Listen", ex, "Reponse ami"); } catch { }
                     CancelHandshake();
-                    try { _listen.Disconnect(false); } catch { }
+                    try { _listen.CancelPending(); } catch { }
                     SetStatus(ex.Message);
                 }
                 break;
@@ -538,7 +559,7 @@ public sealed class FriendsService
                 if (wasMine)
                 {
                     CancelHandshake();
-                    try { _listen.Disconnect(false); } catch { }
+                    try { _listen.CancelPending(); } catch { }
                     SetStatus(who + T(" n'est pas disponible.", " is not available."));
                     _listen.NotifyExternal(who, T("n'est pas disponible pour le moment.", "is not available right now."));
                 }

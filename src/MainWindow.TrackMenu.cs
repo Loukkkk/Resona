@@ -831,6 +831,33 @@ namespace Resona;
 			}
 		}
 
+		// Clic droit sur la grosse cover centrale : meme menu que sur la pochette du lecteur.
+		private void AttachCenterCoverMenu()
+		{
+			((UIElement)NowPlayingCenterCoverBorder).RightTapped += (s, e) => ShowCenterCoverMenu(e);
+		}
+
+		private void ShowCenterCoverMenu(RightTappedRoutedEventArgs e)
+		{
+			UIElement anchor = (UIElement)NowPlayingCenterCoverBorder;
+			Track track = _library.FirstOrDefault((Track t) => t.Id == App.NowPlayingId) ?? _library.FirstOrDefault((Track t) => string.Equals(t.FilePath, App.NowPlayingFilePath, StringComparison.OrdinalIgnoreCase));
+			MenuFlyout menu;
+			if (track != null)
+			{
+				menu = BuildTrackMenu(track, _library);   // en ecoute a deux, le sous-menu Reactions est inclus
+			}
+			else
+			{
+				// Son de l'ami (absent de ma bibliotheque) : telechargement et reactions uniquement.
+				if (!_togetherActive || _nowPlayingTrack == null) return;
+				menu = new MenuFlyout();
+				AddTogetherReactionsMenu(menu, _nowPlayingTrack);
+			}
+			if (menu.Items.Count == 0) return;
+			e.Handled = true;
+			menu.ShowAt(anchor, e.GetPosition(anchor));
+		}
+
 		private void NowPlayingTitle_Click(object sender, RoutedEventArgs e)
 		{
 			Track infoTrack = GetCurrentTrackForUi();

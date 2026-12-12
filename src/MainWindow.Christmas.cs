@@ -66,7 +66,7 @@ public sealed partial class MainWindow
             if (ChristmasLayer == null || ChristmasIntroLayer == null) return;
 
             bool active = App.Settings.Current.Backdrop == AppBackdropStyle.Christmas;
-            bool show = active && !_isMiniPlayerMode;
+            bool show = active && !_isMiniPlayerMode && !_isWindowHidden;
 
             if (show)
             {

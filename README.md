@@ -1,34 +1,50 @@
 <div align="center">
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<img src="src/icon.ico" width="128" alt="Resona Logo">
-  <h1>🎵 Resona</h1>
+  <img src="src/icon.ico" width="128" alt="Resona Logo">
+  <h1>Resona</h1>
   <p><b>A modern Windows local music player designed for seamless library management, music downloading, auto-tagging, lyrics & cover fetching, syncing with a friend to listen to the same track, AI playlist prompts, an equalizer, EN/FR support & more.</b></p>
   </div>
 
-![Aperçu des thèmes de Resona](images/Visuel-App-Themes.png)
+<div align="center">
+  <video src="https://github.com/user-attachments/assets/d223fa71-47e9-4723-bdf0-acb9b331ecfb" width="100%" controls></video>
+  <br>
+  <sub><i>Video heavily compressed for GitHub, so quality is reduced.</sub>
+</div>
+
+<br>
+
+<details open>
+<summary><b>Screenshots</b></summary>
+<br>
+<div align="center">
+  <img src="images/Visuel-App-Themes.png" width="100%" alt="Resona themes preview">
+  <br><br>
+  <img src="images/Visuel-App-Themes-2.png" width="100%" alt="Resona themes preview 2">
+</div>
+</details>
 
 ---
 
-## ✨ Features
+## Features
 
-* 🎨 **Modern Design:** Beautiful WinUI 3 interface with support for 3 backdrop materials: Solid Color, Acrylic, and Mica.
-* 👥 **Listen Together:** Connect with a friend and listen in sync, each of you can share music with the other in real time.
-* 📥 **Online Search & Download:** Search for music online and download tracks directly from the app into your library.
-* 🔍 **Auto-Tagging:** Automatically identifies unknown tracks using acoustic fingerprinting (Chromaprint/fpcalc) to fetch accurate metadata (artist, title) from MusicBrainz.
-* 🖼️ **Cover Art Fetching:** Automatically retrieves high-quality covers online.
-* 🖼️ **Mini Player:** A compact, always-on-top mini player mode for controlling playback while you work.
-* 🔊 **Normalization:** LUFS-based loudness analysis for a consistent perceived volume between tracks.
-* 🎤 **Synchronized Lyrics:** Automatically fetches and caches synchronized lyrics via [LRCLib](https://lrclib.net), complete with a built-in translation option.
-* 📖 **Artist Biographies:** Automatically fetches and displays artist biographies and information online.
-* 🎛️ **Audio Processing:** Built-in 10-band graphic equalizer with presets to fine-tune your audio experience, and seamless crossfading between tracks.
-* 📝 **Playlist Management:** Full support for M3U and M3U8 import/export, and smart playlists built from dynamic rules (genre, year, date added, play count, favorites, BPM, mood...) that update automatically.
-* 🎮 **Discord Rich Presence:** Automatically showcase the track you are currently listening to on your Discord profile.
-* 🤖 **AI:** Provides prompts to AI models to generate playlists (suggest tracks), and offer deep insights into your music collection.
-* 🎧 **Bit-perfect Playback:** Uses NAudio (with an option to activate WASAPI Exclusive mode to bypass the Windows mixer for pure, unaltered sound).
-* 🌍 **Language:** Available in English and French. The interface auto-adapts to your OS language.
+* **Modern Design:** Beautiful WinUI 3 interface with support for 3 backdrop materials: Solid Color, Acrylic, and Mica.
+* **Listen Together:** Connect with friends and listen in sync, up to 10 people at once. Everyone can share music with the others in real time.
+* **Online Search & Download:** Search for music online and download tracks directly from the app into your library.
+* **Auto-Tagging:** Identifies tracks using acoustic fingerprinting (Chromaprint/fpcalc) and text search across several music databases (MusicBrainz, iTunes, Deezer...) to fetch accurate metadata (artist, title, album, year). You can pick the right match from the list of search results, edit the fields by hand, and optionally write the tags directly into the audio file.
+* **Cover Art Fetching:** Automatically retrieves high-quality covers online.
+* **Mini Player:** A compact, always-on-top mini player mode for controlling playback while you work.
+* **Normalization:** LUFS-based loudness analysis for a consistent perceived volume between tracks.
+* **Synchronized Lyrics:** Automatically fetches and caches synchronized lyrics via [LRCLib](https://lrclib.net), complete with a built-in translation option.
+* **Artist Biographies:** Automatically fetches and displays artist biographies and information online.
+* **Audio Processing:** Built-in 10-band graphic equalizer with presets to fine-tune your audio experience, and seamless crossfading between tracks.
+* **Playlist Management:** Full support for M3U and M3U8 import/export, and smart playlists built from dynamic rules (genre, year, date added, play count, favorites, BPM, mood...) that update automatically.
+* **Discord Rich Presence:** Automatically showcase the track you are currently listening to on your Discord profile.
+* **AI:** Provides prompts to AI models to generate playlists (suggest tracks), and offer deep insights into your music collection.
+* **Bit-perfect Playback:** Uses NAudio (with an option to activate WASAPI Exclusive mode to bypass the Windows mixer for pure, unaltered sound).
+* **Language:** Available in English and French. The interface auto-adapts to your OS language.
 
 ---
 
-## 🗺️ To-Do List
+## To-Do List
 
 Here is a big list of features and ideas I'd like to add to Resona. It is simply everything that comes to my mind, so I might not do all of it, and the order doesn't mean anything.
 
@@ -39,38 +55,22 @@ Here is a big list of features and ideas I'd like to add to Resona. It is simply
 
 <br>
 
-- [x] Stream your music to a friend (a full synchronized listening system with music sent in both directions, the ability to send a notification to a friend who has Resona open, etc.)
-- [x] Make a promo video for the app
-- [x] Improved gradient to eliminate posterization
-- [x] Improvements to Automatic Autotag Correction and a new option to choose between quality and speed
-- [x] Make the direct setup install from the app not require choosing an install location (it just downloads with a progress indicator and installs right away)
-- [x] Improve the color transitions between tracks in the normal view, and in all display modes improve the transition between tracks for the text and other elements (a smooth animation, not a flicker)
-- [x] New option to display all covers for each track (choose between performance and real covers). Previously, optimization automatically ensured that tracks within the same album shared a single cover
-- [x] Allow pure white in the color picker (as a gradient)
-- [x] Add an option so the app's theme grain isn't static
-- [x] Added a “Crossfeed” option to the settings to reduce listening fatigue when using headphones/earphones
-- [x] Fix the occasional audio crackling, especially when changing tracks (potentially fixed, but requires extensive testing to verify)
-- [x] Add a selection menu when long-pressing the repeat button
-- [x] Fixed an issue where a cover was incorrectly applied to a track via autotag
-- [x] Fix the occasional audio crackling, especially when changing tracks (potentially fixed, but requires extensive testing to verify)
-- [x] Add a selection menu when long-pressing the repeat button
-- [x] Make the equalizer in the large central cover mode more faithful in how it represents the sound being played
-- [x] Improve the crossfade volume curve to prevent the previous track from cutting off too abruptly towards the end of transitions
-- [x] Automatically hide missing tracks from playlist views while keeping them saved so they reappear if restored to disk
-- [x] Fix playback bar control buttons position flickering
-- [x] Fix tracks with lower sample rates playing silently due to equalizer filters exceeding the Nyquist frequency
-- [x] Fixed an issue where Resona would not track the Windows device when it changed while the party option was enabled
-- [x] Update to .NET 11 (which is included in the downloaded file, which explains the potential increase in file size) and Windows App SDK 2.7. Tests have been conducted, but you may encounter bugs as a result; please feel free to report them
-- [x] Fixed an issue with certain overly large covers that were not handled properly and were causing audio delays
-- [x] Improvements to the Halloween and Christmas theme animations
-- [x] Fixed an issue where Resona would not track the Windows device when it changed while the party option was enabled.
-- [x] Small Improvements / Fix
+- [x] Add a right-click menu on the large central cover
+- [x] Adapt Discord Rich Presence to Listen Together, and fix the timer still running while inactive
+- [x] Be able to resize covers when adding them if they are not square
+- [x] Listen Together with more than 2 people (max 10)
+- [x] Together no longer requires a Cloudflare server or doing it manually each time. Simply add each other as friends (the status indicator for friends is relayed through a free online relay that contains no information other than this. It is encrypted)
+- [x] Make the normalization target adjustable (-14 LUFS by default)
+- [x] Improvements to Audio Downloads
+- [x] Removed the autotag enhancement option and added a result selector
+- [x] Improve performance
+- [x] Various improvements and fixes
 
 </details>
 
 ---
 
-## ⚠️ Disclaimer
+## Disclaimer
 
 This application was fully coded by AI. Since no other audio player on the market currently offers this blend of modern design, and all these handy features, this AI-generated solution fills the gap.
 
@@ -79,7 +79,7 @@ This application was fully coded by AI. Since no other audio player on the marke
 
 ---
 
-## 🔒 Security & Permissions
+## Security & Permissions
 
 Since this is AI-generated code, transparency is key:
 
@@ -88,7 +88,7 @@ Since this is AI-generated code, transparency is key:
 
 ---
 
-## 🛠️ Built With
+## Built With
 
 * **C# / .NET 11**
 * **WinUI 3 (Windows App SDK)**
@@ -98,7 +98,7 @@ Since this is AI-generated code, transparency is key:
 
 ---
 
-## 🚀 How to Build and Run
+## How to Build and Run
 
 1. Open `Resona.csproj` (or the solution file) in **Visual Studio**.
 2. Ensure you have the **.NET Desktop Development** workload and **Windows App SDK** component installed.
@@ -108,7 +108,7 @@ Since this is AI-generated code, transparency is key:
 
 ---
 
-## 📁 Cache & Application Data Locations
+## Cache & Application Data Locations
 
 Resona stores its configuration, library cache, and downloaded assets inside your Windows user local directory.
 
@@ -129,7 +129,7 @@ Inside this folder, you will find:
 - `logs\`: Contains `resona.log`, the error log. It can be viewed, copied or cleared from the Settings page.
 ---
 
-## 🗑️ Uninstall
+## Uninstall
 
 **If you used the installer:** uninstall Resona from the Windows **Settings > Apps > Installed apps** list. Your data (library cache, settings, covers) is kept, see the last step below to remove it too.
 

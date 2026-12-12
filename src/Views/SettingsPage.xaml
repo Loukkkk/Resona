@@ -180,6 +180,12 @@
                         <TextBlock Text="{x:Bind models:Strings.Current.SettingsPage_Text_Ajusteautomatiquemen, Mode=OneWay}"
                                    TextWrapping="Wrap" Opacity="0.6" FontSize="12"
                                    Margin="0,-12,0,0" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <StackPanel Visibility="{x:Bind NormalizationSwitch.IsOn, Mode=OneWay}" Spacing="8">
+                            <TextBlock x:Name="NormalizationTargetLabel" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            <Slider x:Name="NormalizationTargetSlider" Minimum="-23" Maximum="-8" StepFrequency="1" TickFrequency="3" TickPlacement="Outside" ValueChanged="NormalizationTargetSlider_ValueChanged" />
+                            <TextBlock x:Name="NormalizationTargetHint" TextWrapping="Wrap" Opacity="0.6" FontSize="12"
+                                       Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        </StackPanel>
 
                         <Rectangle Height="1" Fill="{ThemeResource CardStrokeColorDefaultBrush}" Opacity="0.3" Margin="0,-4" />
 
@@ -212,23 +218,6 @@
                             </ToggleSwitch.HeaderTemplate>
                         </ToggleSwitch>
                         <TextBlock Text="{x:Bind models:Strings.Current.SettingsPage_Text_ShowAllCoversDesc, Mode=OneWay}"
-                                   TextWrapping="Wrap" Opacity="0.6" FontSize="12"
-                                   Margin="0,-12,0,0" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
-
-                        <Rectangle Height="1" Fill="{ThemeResource CardStrokeColorDefaultBrush}" Opacity="0.3" Margin="0,-4" />
-
-                        <ToggleSwitch x:Name="AutoTagQualitySwitch"
-                                      Header="{x:Bind models:Strings.Current.SettingsPage_Header_AutoTagQuality, Mode=OneWay}"
-                                      OnContent="{x:Bind models:Strings.Current.SettingsPage_Content_Activ, Mode=OneWay}" OffContent="{x:Bind models:Strings.Current.SettingsPage_Content_Dsactiv, Mode=OneWay}"
-                                      Toggled="AutoTagQualitySwitch_Toggled"
-                                      Foreground="{StaticResource ToggleSwitchForegroundBrush}">
-                            <ToggleSwitch.HeaderTemplate>
-                                <DataTemplate>
-                                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Foreground="{StaticResource ToggleSwitchForegroundBrush}" />
-                                </DataTemplate>
-                            </ToggleSwitch.HeaderTemplate>
-                        </ToggleSwitch>
-                        <TextBlock Text="{x:Bind models:Strings.Current.SettingsPage_Text_AutoTagQualityDesc, Mode=OneWay}"
                                    TextWrapping="Wrap" Opacity="0.6" FontSize="12"
                                    Margin="0,-12,0,0" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
 

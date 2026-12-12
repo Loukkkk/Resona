@@ -22,6 +22,27 @@ public sealed class QueueItem
     [JsonPropertyName("du")] public int DurMs { get; set; }
 }
 
+/// <summary>Un participant d'une session (moi compris) : identifiant public + pseudo. Annonce par l'hote dans le message "roster" (sessions a plus de 2).</summary>
+public sealed class SessionMember
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "?";
+    /// <summary>Latence (ms) entre ce participant et l'hote, mesuree par l'hote et rediffusee avec le roster. -1 = inconnue (ou hote lui-meme).</summary>
+    [JsonPropertyName("rtt")] public int Rtt { get; set; } = -1;
+}
+
+/// <summary>Ce que ListenService attend d'une liaison : soit une seule (invite : vers l'hote), soit l'ensemble de celles de l'hote (GroupHub).</summary>
+public interface ISessionPeer : IDisposable
+{
+    bool IsConnected { get; }
+    bool IsFileReady { get; }
+    ulong BufferedAmount { get; }
+    ulong FileBufferedAmount { get; }
+    void SendControl(CtlMsg msg);
+    void SendAudio(byte[] packet);
+    void SendFile(byte[] chunk);
+}
+
 /// <summary>Message de controle (canal "ctl", JSON). Champs generiques pour garder le protocole compact.</summary>
 public sealed class CtlMsg
 {
@@ -38,6 +59,13 @@ public sealed class CtlMsg
     [JsonPropertyName("act")] public string? Act { get; set; }
     [JsonPropertyName("item")] public QueueItem? Item { get; set; }
     [JsonPropertyName("q")] public List<QueueItem>? Queue { get; set; }
+    /// <summary>Version du protocole (annoncee dans "hello"). Absente = ancienne version (session a 2 personnes seulement).</summary>
+    [JsonPropertyName("v")] public int? V { get; set; }
+    /// <summary>Session a plusieurs : expediteur d'origine (ajoute par l'hote quand il relaie) et destinataire voulu (null = tout le monde).</summary>
+    [JsonPropertyName("f")] public string? From { get; set; }
+    [JsonPropertyName("to")] public string? To { get; set; }
+    /// <summary>Liste des participants (message "roster").</summary>
+    [JsonPropertyName("m")] public List<SessionMember>? Members { get; set; }
 }
 
 /// <summary>
@@ -45,7 +73,7 @@ public sealed class CtlMsg
 /// La signalisation est pour l'instant un echange de codes d'invitation (offre / reponse compressees) :
 /// la meme interface servira plus tard avec un serveur de presence.
 /// </summary>
-public sealed class ListenPeer : IDisposable
+public sealed class ListenPeer : ISessionPeer
 {
     private static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
@@ -121,7 +149,8 @@ public sealed class ListenPeer : IDisposable
         _pc = new RTCPeerConnection(Config());
         _pc.onconnectionstatechange += state =>
         {
-            if (state == RTCPeerConnectionState.failed || state == RTCPeerConnectionState.closed || state == RTCPeerConnectionState.disconnected)
+            // "disconnected" est passager (WebRTC peut revenir a "connected") : on ne coupe pas, le silence prolonge est gere par PeerTimeoutMs.
+            if (state == RTCPeerConnectionState.failed || state == RTCPeerConnectionState.closed)
                 ConnectionChanged?.Invoke(false);
         };
     }

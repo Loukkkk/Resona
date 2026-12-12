@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -37,6 +38,25 @@ public sealed class FriendRow
     public bool Online { get; set; }
 }
 
+/// <summary>Ligne de la carte Participants. Le ping change en cours de session : seule cette valeur est notifiee (le reste est fixe tant que la liste ne change pas).</summary>
+public sealed class ParticipantRow : INotifyPropertyChanged
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Sub { get; set; } = "";
+    public Brush DotBrush { get; set; } = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x3C, 0xC4, 0x6A));
+    public string KickText { get; set; } = "";
+    public Visibility KickVisibility { get; set; } = Visibility.Collapsed;
+
+    private string _pingText = "";
+    public string PingText { get => _pingText; set { if (_pingText == value) return; _pingText = value; Raise(nameof(PingText)); } }
+    private string _pingTip = "";
+    public string PingTip { get => _pingTip; set { if (_pingTip == value) return; _pingTip = value; Raise(nameof(PingTip)); } }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void Raise(string n) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(n));
+}
+
 /// <summary>Demande d'ami ou invitation a ecouter recue. Key = "r:id" (demande) ou "i:id" (invitation).</summary>
 public sealed class IncomingRow
 {
@@ -53,6 +73,8 @@ public sealed partial class ListenPage : Page
     private readonly FriendsService _friends = FriendsService.Instance;
     private readonly ObservableCollection<FriendRow> _friendRows = new();
     private readonly ObservableCollection<IncomingRow> _incomingRows = new();
+    private readonly ObservableCollection<ParticipantRow> _participantRows = new();
+    private string _participantsSig = "";
     private string _friendsSig = "";
     private readonly DispatcherQueueTimer _timer;
     // Vrai des le depart : les curseurs declenchent ValueChanged pendant le chargement du XAML, avant que tous les controles existent.
@@ -68,6 +90,7 @@ public sealed partial class ListenPage : Page
         AddHandler(PointerPressedEvent, new PointerEventHandler(Page_PointerPressed), true);
         FriendsList.ItemsSource = _friendRows;
         IncomingList.ItemsSource = _incomingRows;
+        ParticipantsList.ItemsSource = _participantRows;
         _timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _timer.Interval = TimeSpan.FromMilliseconds(500);
         _timer.Tick += (s, e) => Tick();
@@ -148,91 +171,55 @@ public sealed partial class ListenPage : Page
     private void ApplyTexts()
     {
         _loading = true;
-        TitleText.Text = T("Écoute à deux", "Listen together");
+        TitleText.Text = T("Écoute ensemble", "Listen together");
         FriendsHeader.Text = T("Amis", "Friends");
         FriendsHint.Text = T(
-            "Avec un serveur de présence (un petit serveur gratuit chez Cloudflare), tes amis te retrouvent sans échanger de codes : " +
-            "liste en ligne, invitation en un clic, signes. Une seule personne crée le serveur ; les autres n'ont qu'à coller son code d'ami dans la case ci-dessous. " +
-            "L'audio ne passe jamais par ce serveur : il reste en direct entre vos deux PC.",
-            "With a presence server (a small free server on Cloudflare), your friends find you without exchanging codes: " +
-            "online list, one-click invitations, nudges. Only one person creates the server; the others just paste that person's friend code in the box below. " +
-            "Audio never goes through this server: it stays direct between your two PCs.");
-        ServerBox.Header = T("Rejoindre le serveur d'un ami : colle son code d'ami (ou l'adresse du serveur)", "Join a friend's server: paste their friend code (or the server address)");
-        ServerBox.PlaceholderText = "RSF3-…";
-        ServerBox.Text = _svc.Settings.PresenceUrl;
-        SetupHeader.Text = T("Je n'ai pas de serveur : en créer un gratuitement (environ 2 minutes)", "I don't have a server: create one for free (about 2 minutes)");
-        SetupIntro.Text = T(
-            "Une seule personne du groupe fait ça, une seule fois. Resona installe le serveur à ta place sur ton compte Cloudflare (gratuit, sans carte bancaire) : " +
-            "pas de Node.js, pas de ligne de commande.",
-            "Only one person in the group does this, once. Resona installs the server for you on your Cloudflare account (free, no credit card): " +
-            "no Node.js, no command line.");
-        SetupStep1.Text = T("1. Crée un compte Cloudflare gratuit (ou connecte-toi si tu en as déjà un) :", "1. Create a free Cloudflare account (or sign in if you already have one):");
-        CfSignupLink.Content = T("Ouvrir Cloudflare", "Open Cloudflare");
-        CfSignupLink.NavigateUri = new Uri(CloudflareDeployer.SignupUrl);
-        SetupStep2.Text = T(
-            "2. Crée une clé d'accès : clique ci-dessous (les droits sont déjà cochés), puis « Continue to summary » > « Create Token », et copie la clé affichée :",
-            "2. Create an access key: click below (the permissions are already ticked), then 'Continue to summary' > 'Create Token', and copy the key shown:");
-        CfTokenLink.Content = T("Créer la clé d'accès", "Create the access key");
-        CfTokenLink.NavigateUri = new Uri(CloudflareDeployer.TokenUrl);
-        SetupStep3.Text = T(
-            "3. Colle la clé ici, puis lance l'installation. Elle n'est utilisée que pendant l'installation et n'est jamais enregistrée :",
-            "3. Paste the key here, then start the installation. It is only used during the installation and is never saved:");
-        CfTokenBox.PlaceholderText = T("Clé d'accès Cloudflare", "Cloudflare access key");
-        CfDeployBtn.Content = T("Créer mon serveur", "Create my server");
-        MyFriendCodeBox.Header = T("Ton code d'ami (à donner à tes amis)", "Your friend code (give it to your friends)");
+            "Ajoute tes amis directement, sans serveur à configurer : donne-leur ton code d'ami (une seule fois), ils le collent et t'envoient une demande que tu acceptes. " +
+            "Ensuite vous vous voyez en ligne et vous vous invitez en un clic. Les demandes, invitations et signes passent par des relais gratuits, chiffrés de bout en bout (les relais ne lisent rien). " +
+            "L'audio et les fichiers ne passent jamais par eux : ils restent en direct entre vos PC.",
+            "Add your friends directly, no server to set up: give them your friend code (just once), they paste it and send you a request that you accept. " +
+            "Then you see each other online and invite each other in one click. Requests, invitations and nudges go through free relays, end-to-end encrypted (the relays can't read anything). " +
+            "Audio and files never go through them: they stay direct between your PCs.");
+        NameBox.Header = T("Ton pseudo", "Your name");
+        NameBox.Text = _svc.Settings.Name;
+        MyFriendCodeBox.Header = T("Ton code d'ami (à donner à tes amis, une seule fois)", "Your friend code (give it to your friends, just once)");
         CopyFriendCodeBtn.Content = T("Copier", "Copy");
-        AddFriendBox.Header = T("Ajouter un ami : colle son code (il doit aussi ajouter le tien)", "Add a friend: paste their code (they must add yours too)");
+        AddFriendBox.Header = T("Ajouter un ami : colle son code (il reçoit ta demande et l'accepte)", "Add a friend: paste their code (they receive your request and accept it)");
         AddFriendBtn.Content = T("Ajouter", "Add");
         IncomingHeader.Text = T("Demandes et invitations", "Requests and invitations");
         FriendsListHeader.Text = T("Mes amis", "My friends");
         DndCheck.Content = T("Ne pas déranger (ignorer invitations et signes)", "Do not disturb (ignore invitations and nudges)");
         DndCheck.IsChecked = _svc.Settings.DoNotDisturb;
         _friendsSig = "";
-        ConnectHeader.Text = T("Connexion manuelle (par codes)", "Manual connection (by codes)");
-        ConnectHint.Text = T(
-            "Connexion directe entre vos deux PC (rien ne passe par un serveur). Un des deux crée une invitation, l'autre colle le code et renvoie sa réponse. " +
-            "Tes fichiers ne quittent ton PC que si ton ami en télécharge un (tu es prévenu) : sinon seul le son est envoyé en direct, sans être enregistré chez ton ami.",
-            "Direct connection between your two PCs (nothing goes through a server). One of you creates an invitation, the other pastes the code and sends back a reply. " +
-            "Your files only leave your PC if your friend downloads one (you are notified): otherwise only the live sound is sent, and it is not saved on your friend's side.");
-        NameBox.Header = T("Ton pseudo", "Your name");
-        NameBox.Text = _svc.Settings.Name;
-        InviteBtn.Content = T("Inviter un ami", "Invite a friend");
-        JoinBtn.Content = T("Rejoindre un ami", "Join a friend");
-        InviteLabel.Text = T("1. Envoie ce code à ton ami :", "1. Send this code to your friend:");
-        ReplyLabel.Text = T("2. Colle ici sa réponse :", "2. Paste their reply here:");
-        CopyInviteBtn.Content = T("Copier", "Copy");
-        ConnectBtn.Content = T("Connecter", "Connect");
-        JoinLabel.Text = T("1. Colle ici le code reçu de ton ami :", "1. Paste the code from your friend here:");
-        MakeReplyBtn.Content = T("Générer ma réponse", "Create my reply");
-        MyReplyLabel.Text = T("2. Renvoie-lui ce code (la connexion démarre toute seule) :", "2. Send this code back (the connection starts by itself):");
-        CopyReplyBtn.Content = T("Copier", "Copy");
         DisconnectBtn.Content = T("Quitter la session", "Leave session");
+        InviteMoreBtn.Content = T("Inviter un autre ami", "Invite another friend");
+        _participantsSig = "";
         HelpTitleText.Text = T("Vous êtes connectés 🎧", "You are connected 🎧");
         HelpBodyText.Text = T(
-            "Le son est diffusé en direct chez vous deux (les fichiers restent sur le PC de leur propriétaire).\n" +
-            "• Lance un son depuis ta bibliothèque comme d'habitude : il passe par le lecteur du bas. Lecture, pause, suivant et barre de progression sont synchronisés avec ton ami.\n" +
+            "Le son est diffusé en direct chez tous les participants (les fichiers restent sur le PC de leur propriétaire). Celui qui invite en premier est l'hôte : les autres se connectent à lui et il relaie tout. La carte Participants montre chacun avec son ping jusqu'à l'hôte ; l'hôte peut inviter d'autres amis pendant la session (jusqu'à " + ListenService.MaxMembers + " personnes) et exclure quelqu'un.\n" +
+            "• Lance un son depuis ta bibliothèque comme d'habitude : il passe par le lecteur du bas. Lecture, pause, suivant et barre de progression sont synchronisés avec tous les participants.\n" +
             "• Ajoute des sons à la file (clic droit > Ajouter à la file d'attente) : elle est commune, tu la retrouves dans la page File d'attente.\n" +
             "• Quand la file est vide, ça continue avec les sons de la dernière personne qui a lancé ou passé un son.\n" +
-            "• Option « Alterner les sons » (Réglages de cette page) : quand la file est vide, les sons s'enchaînent un de chaque (le tien, puis celui de ton ami…). La file commune reste prioritaire. L'activer ou la désactiver le fait pour vous deux, et le Up next s'adapte. Elle est gardée d'une session à l'autre, mais si ton ami ne l'avait pas activée à la connexion, elle est désactivée pour tout le monde (jusqu'à ce que quelqu'un la réactive).\n" +
-            "• Clic droit sur un son > Réactions pour envoyer ❤️ 🔥 😂… à ton ami.\n" +
+            "• Option « Alterner les sons » (Réglages de cette page) : quand la file est vide, les sons s'enchaînent chacun son tour (le tien, puis celui du participant suivant, dans l'ordre d'arrivée…). La file commune reste prioritaire. L'activer ou la désactiver le fait pour tout le monde, et le Up next s'adapte. À ton arrivée, c'est le réglage de l'hôte qui s'applique.\n" +
+            "• Clic droit sur un son > Réactions pour envoyer ❤️ 🔥 😂… à tous les participants.\n" +
             "• Volume, égaliseur et ducking restent les tiens : chacun règle son volume avec le curseur habituel du lecteur, et ton égaliseur / ton ducking ne s'appliquent que dans tes enceintes.\n" +
-            "• Fondu enchaîné : si tu l'as activé (Paramètres > Traitement audio), le son suivant démarre un peu avant la fin et les deux se mélangent de la même façon chez vous deux. La durée est celle de la personne qui diffuse le son suivant.\n" +
-            "• Mode soirée et saut des silences : désactivés pour vous deux à la connexion. Si l'un de vous les active, ils s'activent pour les deux. En mode soirée, chacun analyse ses propres sons (tempo, temps de la grosse caisse) : le son suivant est calé sur le tempo du précédent et enchainé sur un temps, comme un DJ, et le mix est identique chez vous deux. Si le rythme n'est pas assez net, c'est un fondu fixe de 3 s. À la fin de la session, chacun retrouve ses réglages d'avant.\n" +
-            "• Télécharger un son de ton ami : clic droit sur la pochette du lecteur (ou sur un son de la file commune) > Télécharger ce son. Le fichier est copié dans ton dossier de téléchargement (celui réglé dans Paramètres / page Téléchargement) avec ses métadonnées (titre, artiste, album, genre, année, pochette…) et apparaît dans ta bibliothèque. Ton ami doit d'abord l'autoriser (bulle Autoriser / Refuser) ; une bulle de progression s'affiche pendant le téléchargement.\n" +
-            "• Quitter la session remet ta file d'attente habituelle.",
-            "The sound is streamed live to both of you (files stay on their owner's PC unless you download one).\n" +
-            "• Play a track from your library as usual: it goes through the bottom player. Play, pause, skip and the progress bar are synced with your friend.\n" +
+            "• Fondu enchaîné : si tu l'as activé (Paramètres > Traitement audio), le son suivant démarre un peu avant la fin et les deux se mélangent de la même façon chez tous. La durée est la plus longue choisie parmi les participants.\n" +
+            "• Mode soirée et saut des silences : désactivés pour tout le monde à la connexion. Si l'un de vous les active, ils s'activent pour tous. En mode soirée, chacun analyse ses propres sons (tempo, temps de la grosse caisse) : le son suivant est calé sur le tempo du précédent et enchainé sur un temps, comme un DJ, et le mix est identique chez tous. Si le rythme n'est pas assez net, c'est un fondu fixe de 3 s. À la fin de la session, chacun retrouve ses réglages d'avant.\n" +
+            "• Télécharger le son d'un participant : clic droit sur la pochette du lecteur (ou sur un son de la file commune) > Télécharger ce son. Le fichier est copié dans ton dossier de téléchargement (celui réglé dans Paramètres / page Téléchargement) avec ses métadonnées (titre, artiste, album, genre, année, pochette…) et apparaît dans ta bibliothèque. Son propriétaire doit d'abord l'autoriser (bulle Autoriser / Refuser) ; une bulle de progression s'affiche pendant le téléchargement. Ça marche aussi entre deux invités : le fichier transite alors par l'hôte (débit limité).\n" +
+            "• Si un invité part, la session continue pour les autres et ses sons quittent la file. Si l'hôte part, la session se termine pour tous.\n• Quitter la session remet ta file d'attente habituelle.",
+            "The sound is streamed live to every participant (files stay on their owner's PC unless you download one). Whoever invites first is the host: the others connect to them and they relay everything. The Participants card shows everyone with their ping to the host; the host can invite more friends during the session (up to " + ListenService.MaxMembers + " people) and remove someone.\n" +
+            "• Play a track from your library as usual: it goes through the bottom player. Play, pause, skip and the progress bar are synced with all participants.\n" +
             "• Add tracks to the queue (right-click > Add to queue): it is shared, you will find it on the Queue page.\n" +
             "• When the queue is empty, playback continues with the tracks of whoever last started or skipped a track.\n" +
-            "• \"Alternate tracks\" option (Settings on this page): when the queue is empty, tracks follow one each (yours, then your friend's…). The shared queue keeps priority. Turning it on or off does it for both of you, and Up next follows. It is kept between sessions, but if your friend did not have it on when you connect, it is turned off for everyone (until someone turns it on again).\n" +
-            "• Right-click a track > Reactions to send ❤️ 🔥 😂… to your friend.\n" +
+            "• \"Alternate tracks\" option (Settings on this page): when the queue is empty, tracks take turns (yours, then the next participant's, in the order they joined…). The shared queue keeps priority. Turning it on or off does it for everyone, and Up next follows. When you join, the host's setting applies.\n" +
+            "• Right-click a track > Reactions to send ❤️ 🔥 😂… to all participants.\n" +
             "• Volume, equalizer and ducking stay yours: everyone sets their own volume with the usual player slider, and your equalizer / ducking only affect your own speakers.\n" +
-            "• Crossfade: if you turned it on (Settings > Audio processing), the next track starts a little before the end and both tracks are mixed the same way for both of you. The length is the one of whoever streams the next track.\n" +
-            "• Party mode and silence skipping: turned off for both of you when you connect. If one of you turns them on, they turn on for both. In party mode each of you analyses your own tracks (tempo, kick drum beats): the next track is matched to the tempo of the previous one and mixed in on a beat, like a DJ, and the mix is identical for both of you. If the rhythm is not clear enough, it is a fixed 3 s crossfade. When the session ends, everyone gets their previous settings back.\n" +
-            "• Download a track from your friend: right-click the player cover (or a track in the shared queue) > Download this track. The file is copied to your download folder (the one set in Settings / Download page) with its metadata (title, artist, album, genre, year, cover…) and shows up in your library. Your friend must approve it first (Allow / Decline bubble); a progress bubble is shown while it downloads.\n" +
-            "• Leaving the session brings back your usual queue.");
+            "• Crossfade: if you turned it on (Settings > Audio processing), the next track starts a little before the end and both tracks are mixed the same way for everyone. The length is the longest one chosen among the participants.\n" +
+            "• Party mode and silence skipping: turned off for everyone when you connect. If one of you turns them on, they turn on for all. In party mode each of you analyses your own tracks (tempo, kick drum beats): the next track is matched to the tempo of the previous one and mixed in on a beat, like a DJ, and the mix is identical for everyone. If the rhythm is not clear enough, it is a fixed 3 s crossfade. When the session ends, everyone gets their previous settings back.\n" +
+            "• Download a participant's track: right-click the player cover (or a track in the shared queue) > Download this track. The file is copied to your download folder (the one set in Settings / Download page) with its metadata (title, artist, album, genre, year, cover…) and shows up in your library. Its owner must approve it first (Allow / Decline bubble); a progress bubble is shown while it downloads. It also works between two guests: the file then goes through the host (limited speed).\n" +
+            "• If a guest leaves, the session continues for the others and their tracks leave the queue. If the host leaves, the session ends for everyone.\n• Leaving the session brings back your usual queue.");
         SettingsHeader.Text = T("Réglages", "Settings");
-        RemoteCheck.Content = T("Autoriser mon ami à mettre en pause / passer mes sons", "Let my friend pause / skip my tracks");
+        RemoteCheck.Content = T("Autoriser les autres participants à mettre en pause / passer mes sons", "Let other participants pause / skip my tracks");
         DelaySlider.Value = _svc.Settings.DelayMs;
         CalibSlider.Value = _svc.Settings.CalibrationMs;
         RemoteCheck.IsChecked = _svc.Settings.AllowRemoteControl;
@@ -255,8 +242,9 @@ public sealed partial class ListenPage : Page
         RefreshFriends();
         bool connected = _svc.IsConnected;
         StatusText.Text = string.IsNullOrEmpty(_svc.Status) ? _friends.Status : _svc.Status;
-        ConnectCard.Visibility = connected ? Visibility.Collapsed : Visibility.Visible;
         SessionCard.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
+        ParticipantsCard.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
+        RefreshParticipants();
         bool wasLoading = _loading;
         _loading = true;   // mise a jour de la case sans declencher son gestionnaire
         AlternateCheck.IsChecked = _svc.AlternateMix;
@@ -267,7 +255,96 @@ public sealed partial class ListenPage : Page
         PeerText.Text = T("Connecté à ", "Connected to ") + (string.IsNullOrEmpty(_svc.PeerName) ? "…" : _svc.PeerName);
     }
 
-    private string OwnerName(string ownerId) => ownerId == _svc.Settings.SelfId ? T("Toi", "You") : (string.IsNullOrEmpty(_svc.PeerName) ? "?" : _svc.PeerName);
+    /// <summary>Carte Participants : une ligne par personne (moi compris) avec son ping jusqu'a l'hote ; l'hote peut exclure et inviter d'autres amis.</summary>
+    private void RefreshParticipants()
+    {
+        if (!_svc.IsConnected)
+        {
+            if (_participantRows.Count > 0) _participantRows.Clear();
+            _participantsSig = "";
+            InviteMoreBtn.Visibility = Visibility.Collapsed;
+            return;
+        }
+        bool host = _svc.IsHost;
+        string selfId = _svc.Settings.SelfId;
+        string hostId = _svc.HostId;
+        var members = _svc.Members;
+
+        ParticipantsHeader.Text = T("Participants", "Participants") + " (" + members.Count + "/" + ListenService.MaxMembers + ")";
+        InviteMoreBtn.Visibility = host && members.Count < ListenService.MaxMembers ? Visibility.Visible : Visibility.Collapsed;
+
+        string sig = (host ? "H" : "G") + hostId + "|" + (Strings.Current.IsFr ? "f" : "e") + "|" + string.Join(";", members.Select(m => m.Id + ":" + m.Name));
+        bool rebuild = sig != _participantsSig;
+        if (rebuild)
+        {
+            _participantsSig = sig;
+            _participantRows.Clear();
+            foreach (var m in members)
+            {
+                bool isSelf = m.Id == selfId;
+                bool isHostRow = m.Id == hostId;
+                var roles = new List<string>();
+                if (isSelf) roles.Add(T("Toi", "You"));
+                if (isHostRow) roles.Add(T("Hôte", "Host"));
+                if (roles.Count == 0) roles.Add(T("Invité", "Guest"));
+                _participantRows.Add(new ParticipantRow
+                {
+                    Id = m.Id,
+                    Name = m.Name,
+                    Sub = string.Join(" · ", roles),
+                    KickText = T("Exclure", "Remove"),
+                    KickVisibility = host && !isSelf ? Visibility.Visible : Visibility.Collapsed
+                });
+            }
+        }
+
+        // Pings : mis a jour sur place (sans recreer les lignes, donc sans perdre un clic en cours).
+        for (int i = 0; i < members.Count && i < _participantRows.Count; i++)
+        {
+            var m = members[i];
+            var row = _participantRows[i];
+            if (m.Id == hostId)
+            {
+                row.PingText = "—";
+                row.PingTip = T("Hôte de la session", "Session host");
+                continue;
+            }
+            double rtt = _svc.RttOf(m.Id);
+            var st = _svc.StatsOf(m.Id);   // hote seulement : audio envoye / abandonne vers cette personne
+            bool slow = st?.Slow == true;
+            row.PingText = (double.IsNaN(rtt) ? "…" : (int)Math.Round(rtt) + " ms") + (slow ? " ⚠" : "");
+            string tip = T("Latence entre cette personne et l'hôte", "Latency between this person and the host");
+            if (slow) tip = T("Connexion trop lente : le son saute chez cette personne (les autres ne sont pas touchés).", "Connection too slow: audio skips for this person (the others are not affected).");
+            if (st.HasValue && st.Value.AudioSent + st.Value.AudioDropped > 0)
+            {
+                double pct = st.Value.AudioDropped * 100.0 / (st.Value.AudioSent + st.Value.AudioDropped);
+                tip += "\n" + T("Audio perdu : ", "Audio lost: ") + pct.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + " %";
+            }
+            row.PingTip = tip;
+        }
+    }
+
+    private async void KickMember_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string id } || !_svc.IsHost) return;
+        string name = _svc.NameOf(id);
+        var dlg = new Helpers.AppContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = T("Exclure " + name + " ?", "Remove " + name + "?"),
+            Content = T(name + " sera retiré de la session et ses sons quitteront la file. Les autres continuent d'écouter. Tu pourras de nouveau l'inviter.",
+                        name + " will be removed from the session and their tracks will leave the queue. Everyone else keeps listening. You can invite them again."),
+            PrimaryButtonText = T("Exclure", "Remove"),
+            CloseButtonText = T("Annuler", "Cancel"),
+            DefaultButton = ContentDialogButton.Close
+        };
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary) _svc.KickMember(id);
+    }
+
+    /// <summary>"Inviter un autre ami" : amene la liste d'amis, où chaque ami en ligne a son bouton "Ajouter à la session".</summary>
+    private void InviteMoreBtn_Click(object sender, RoutedEventArgs e) => FriendsCard.StartBringIntoView();
+
+    private string OwnerName(string ownerId) => ownerId == _svc.Settings.SelfId ? T("Toi", "You") : _svc.NameOf(ownerId);
 
     private static string Fmt(double ms)
     {
@@ -279,7 +356,8 @@ public sealed partial class ListenPage : Page
     {
         if (!_svc.IsConnected) return;
         var (buf, dropped, under) = _svc.PlayerStats();
-        double rtt = _svc.Clock.RttMs;
+        RefreshParticipants();   // pings en direct
+        double rtt = _svc.PeerRttMs;
         StatsText.Text = T("Latence ", "Latency ") + (double.IsNaN(rtt) ? "…" : (int)rtt + " ms")
             + T("  ·  Tampon ", "  ·  Buffer ") + (int)buf + " ms"
             + T("  ·  Trames ignorées ", "  ·  Dropped frames ") + dropped
@@ -302,42 +380,6 @@ public sealed partial class ListenPage : Page
         _svc.Settings.Name = string.IsNullOrWhiteSpace(NameBox.Text) ? Environment.UserName : NameBox.Text.Trim();
         _svc.SaveSettings();
         _friends.RefreshProfile();
-    }
-
-    private async void InviteBtn_Click(object sender, RoutedEventArgs e)
-    {
-        JoinPanel.Visibility = Visibility.Collapsed;
-        InvitePanel.Visibility = Visibility.Visible;
-        MyCodeBox.Text = T("Création du code…", "Creating code…");
-        InviteBtn.IsEnabled = false;
-        try { MyCodeBox.Text = await _svc.CreateInviteAsync(); }
-        catch (Exception ex) { MyCodeBox.Text = ""; ShowError(ex.Message); LogService.Write("Listen", ex, "Invitation"); }
-        finally { InviteBtn.IsEnabled = true; }
-    }
-
-    private void ConnectBtn_Click(object sender, RoutedEventArgs e)
-    {
-        try { _svc.CompleteInvite(ReplyBox.Text); }
-        catch (Exception ex) { ShowError(ex.Message); }
-    }
-
-    private void JoinBtn_Click(object sender, RoutedEventArgs e)
-    {
-        InvitePanel.Visibility = Visibility.Collapsed;
-        JoinPanel.Visibility = Visibility.Visible;
-    }
-
-    private async void MakeReplyBtn_Click(object sender, RoutedEventArgs e)
-    {
-        MakeReplyBtn.IsEnabled = false;
-        try
-        {
-            string reply = await _svc.AcceptInviteAsync(FriendCodeBox.Text);
-            MyReplyBox.Text = reply;
-            MyReplyLabel.Visibility = MyReplyRow.Visibility = Visibility.Visible;
-        }
-        catch (Exception ex) { ShowError(ex.Message); LogService.Write("Listen", ex, "Reponse"); }
-        finally { MakeReplyBtn.IsEnabled = true; }
     }
 
     private static void CopyText(string text)
@@ -367,11 +409,9 @@ public sealed partial class ListenPage : Page
     {
         bool running = _friends.IsRunning;
         ServerBtn.Content = running ? T("Désactiver", "Turn off") : T("Activer", "Turn on");
-        ServerBox.IsEnabled = !running;
         ServerStatusText.Text = _friends.Status;
         // Texte vide = on le retire du decor, sinon il ajoute un espace inutile au-dessus de la zone de creation du serveur.
         ServerStatusText.Visibility = string.IsNullOrEmpty(ServerStatusText.Text) ? Visibility.Collapsed : Visibility.Visible;
-        SetupExpander.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
         FriendsBody.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         if (!running) { _friendsSig = ""; return; }
 
@@ -381,7 +421,7 @@ public sealed partial class ListenPage : Page
         bool inSession = _svc.IsConnected;
 
         // On ne reconstruit les listes que si leur contenu change (evite de recreer les boutons pendant un clic).
-        string sig = (inSession ? "S|" : "-|")
+        string sig = (inSession ? "S" + string.Join(",", _svc.Members.Select(x => x.Id)) + (_svc.IsHost ? "H|" : "|") : "-|")
             + string.Join(";", friends.Select(f => $"{f.Id}:{f.Name}:{f.Confirmed}:{f.Online}:{f.Listening}"))
             + "|" + string.Join(";", incoming.Select(i => $"{i.Id}:{i.Name}:{i.IsInvite}"));
         if (sig == _friendsSig) return;
@@ -406,6 +446,7 @@ public sealed partial class ListenPage : Page
         foreach (var f in friends)
         {
             string sub = !f.Confirmed && !f.Online ? T("Demande envoyée, en attente", "Request sent, waiting")
+                       : inSession && _svc.Members.Any(x => x.Id == f.Id) ? T("Dans la session", "In the session")
                        : f.Listening ? T("En écoute", "Listening")
                        : f.Online ? T("En ligne", "Online")
                        : T("Hors ligne", "Offline");
@@ -415,8 +456,8 @@ public sealed partial class ListenPage : Page
                 Name = f.Name,
                 Sub = sub,
                 DotBrush = !f.Confirmed && !f.Online ? DotPending : f.Listening ? DotListening : f.Online ? DotOnline : DotOffline,
-                InviteText = T("Écouter ensemble", "Listen together"),
-                CanInvite = f.Online && !inSession,
+                InviteText = inSession ? T("Ajouter à la session", "Add to session") : T("Écouter ensemble", "Listen together"),
+                CanInvite = f.Online && (!inSession || (_svc.IsHost && !_svc.Members.Any(x => x.Id == f.Id) && _svc.Members.Count < ListenService.MaxMembers)),
                 Online = f.Online
             });
         }
@@ -429,18 +470,8 @@ public sealed partial class ListenPage : Page
 
     private void ServerBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_friends.IsRunning)
-        {
-            _friends.Stop();
-        }
-        else
-        {
-            string? url = FriendsService.NormalizeUrl(ServerBox.Text);
-            if (url == null) { ShowError(T("Adresse du serveur invalide.", "Invalid server address.")); return; }
-            _svc.Settings.PresenceUrl = url;
-            ServerBox.Text = url;
-            _friends.Start();
-        }
+        if (_friends.IsRunning) _friends.Stop();
+        else _friends.Start();
         _friendsSig = "";
         RefreshFriends();
     }
@@ -449,51 +480,10 @@ public sealed partial class ListenPage : Page
 
     private void AddFriendBtn_Click(object sender, RoutedEventArgs e)
     {
-        string? foreign = _friends.ForeignServer(AddFriendBox.Text);
         string? err = _friends.AddFriend(AddFriendBox.Text);
         if (err != null) { ShowError(err); return; }
         AddFriendBox.Text = "";
-        string msg = T("Demande envoyée. L'ami apparaîtra en ligne dès qu'il t'aura ajouté aussi.", "Request sent. Your friend will show as online once they add you too.");
-        if (foreign != null)
-            msg += T(" Attention : cet ami utilise un autre serveur (" + foreign + ") : vous ne vous verrez pas en ligne tant que vous n'utilisez pas le même.",
-                     " Warning: this friend uses another server (" + foreign + "): you won't see each other online until you use the same one.");
-        ShowInfo(msg);
-    }
-
-    private async void CfDeployBtn_Click(object sender, RoutedEventArgs e)
-    {
-        string token = CfTokenBox.Password.Trim();
-        if (token.Length < 20) { ShowError(T("Colle d'abord la clé d'accès Cloudflare (étape 2).", "Paste the Cloudflare access key first (step 2).")); return; }
-        CfDeployBtn.IsEnabled = false;
-        CfTokenBox.IsEnabled = false;
-        CfProgress.Visibility = Visibility.Visible;
-        SetupResultText.Text = "";
-        try
-        {
-            var progress = new Progress<string>(s => SetupResultText.Text = s);   // cree sur le thread UI : les messages y reviennent
-            string url = await CloudflareDeployer.DeployAsync(token, progress, System.Threading.CancellationToken.None);
-            CfTokenBox.Password = "";
-            _svc.Settings.PresenceUrl = url;
-            ServerBox.Text = url;
-            _friends.Start();
-            SetupResultText.Text = "";
-            ShowInfo(T("Serveur créé et activé ! Donne ton code d'ami à tes amis : il contient l'adresse du serveur, ils n'ont qu'à le coller.",
-                       "Server created and turned on! Give your friend code to your friends: it contains the server address, they just have to paste it."));
-        }
-        catch (Exception ex)
-        {
-            SetupResultText.Text = "";
-            ShowError(ex.Message);
-            try { LogService.Write("Listen", ex, "Deploiement Cloudflare"); } catch { }
-        }
-        finally
-        {
-            CfProgress.Visibility = Visibility.Collapsed;
-            CfDeployBtn.IsEnabled = true;
-            CfTokenBox.IsEnabled = true;
-            _friendsSig = "";
-            RefreshFriends();
-        }
+        ShowInfo(T("Demande envoyée. Ton ami la reçoit dès qu'il est connecté (elle est renvoyée automatiquement).", "Request sent. Your friend gets it as soon as they are online (it is resent automatically)."));
     }
 
     private async void IncomingAccept_Click(object sender, RoutedEventArgs e)
@@ -541,8 +531,6 @@ public sealed partial class ListenPage : Page
         _svc.SaveSettings();
     }
 
-    private void CopyInviteBtn_Click(object sender, RoutedEventArgs e) => CopyText(MyCodeBox.Text);
-    private void CopyReplyBtn_Click(object sender, RoutedEventArgs e) => CopyText(MyReplyBox.Text);
     private void DisconnectBtn_Click(object sender, RoutedEventArgs e) => _svc.Disconnect();
 
     // ---- Lecture / file ----------------------------------------------------------------------------------------------

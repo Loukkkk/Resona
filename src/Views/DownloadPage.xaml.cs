@@ -269,7 +269,7 @@ public sealed partial class DownloadPage : Page
 	private async Task CheckAndInstallBinariesAsync()
 	{
 		DownloadService svc = new DownloadService();
-		if (DownloadService.IsYtDlpPresent && DownloadService.IsFfmpegPresent)
+		if (DownloadService.IsYtDlpPresent && DownloadService.IsFfmpegPresent && DownloadService.IsDenoPresent)
 		{
 			StatusText.Text = string.Empty;
 			return;
@@ -329,7 +329,7 @@ public sealed partial class DownloadPage : Page
 			};
 			try
 			{
-				await new DownloadService().DownloadAsync(url, opts, delegate(string line)
+				int failedCount = await new DownloadService().DownloadAsync(url, opts, delegate(string line)
 				{
 					base.DispatcherQueue.TryEnqueue(delegate
 					{
@@ -337,7 +337,9 @@ public sealed partial class DownloadPage : Page
 						LogBox.Text = line + "\n" + LogBox.Text;
 					});
 				});
-				StatusText.Text = Models.Strings.Current.IsFr ? "\u2705 T\u00E9l\u00E9chargement termin\u00E9 !" : "\u2705 Download complete!";
+				StatusText.Text = failedCount > 0
+					? (Models.Strings.Current.IsFr ? $"\u26A0\uFE0F T\u00E9l\u00E9chargement termin\u00E9, {failedCount} son(s) en \u00E9chec (voir le journal)." : $"\u26A0\uFE0F Download finished, {failedCount} track(s) failed (see the log).")
+					: (Models.Strings.Current.IsFr ? "\u2705 T\u00E9l\u00E9chargement termin\u00E9 !" : "\u2705 Download complete!");
 				App.FolderWatcher?.Resume();
 				if (!App.Settings.Current.MusicFolders.Contains(outputDir))
 				{
